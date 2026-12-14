@@ -1,0 +1,125 @@
+# messaging
+
+여러 프로세스와 서버가 메시지로 통신하기 위한 코어 패키지.
+지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현이 들어 있다. Redis Streams 구현과 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
+
+선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic, Python 3.14 미만이면 uuid6도 설치된다).
+
+## 클래스 구조
+
+```
+protocol/
+  Envelope (pydantic)             # 라우팅·추적 정보. 필드 구성은 CloudEvents를 참고했다
+  Message[P] (pydantic)           # 봉투 + 페이로드(pydantic 모델)
+  E_MESSAGE_KIND (StrEnum)        # event · command · request · reply
+  E_STATUS (StrEnum)              # REPLY의 상태 코드
+  Address                         # 논리 주소 생성 (evt. · cmd. · inst. · inbox. · dlq. · sys.)
+  StreamCodec                     # 메시지 ↔ 이름 있는 문자열 필드
+
+transport/
+  ITransport (ABC)                # send · receive · ack · touch · release · reject
+  └── InMemoryTransport           # 테스트용. 여러 전송이 InMemoryBroker 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
+```
+
+---
+
+## 메시지 종류와 주소
+
+| 종류 | 받는 쪽 | 주소 예 |
+|---|---|---|
+| EVENT | 구독한 서비스마다 인스턴스 하나 | `Address.event("normalization")` → `evt.normalization` |
+| COMMAND | 대상 서비스의 인스턴스 하나 | `Address.command("extractor")` → `cmd.extractor` |
+| REQUEST | 대상 서비스의 인스턴스 하나, 봉투의 `reply_to`로 응답 | `cmd.<서비스>` |
+| REPLY | 요청한 인스턴스 | `Address.inbox("gateway/host-a/0")` → `inbox.gateway/host-a/0` |
+
+특정 인스턴스로 보낼 때는 `Address.instance(...)`(`inst.`)를, 전달 횟수가 `max_deliveries`를 넘긴 메시지는 `Address.dlq(...)`(`dlq.`)를 쓴다.
+
+---
+
+## 사용법
+
+```python
+from datetime import timedelta
+
+from pydantic import BaseModel
+
+from python_library.messaging.protocol import Address, E_MESSAGE_KIND, Envelope, Message
+from python_library.messaging.transport import InMemoryBroker, InMemoryTransport
+
+
+class NormalizeFile(BaseModel):
+    path: str
+
+
+broker = InMemoryBroker()
+client = InMemoryTransport(broker, consumer="client/host-a/0")
+worker = InMemoryTransport(broker, consumer="normalizer/host-b/0")
+
+envelope = Envelope.new("normalization.file", 1, E_MESSAGE_KIND.COMMAND, "client/host-a/0")
+client.send(Address.command("normalizer"), Message(envelope=envelope, payload=NormalizeFile(path="raw/a.pcap")))
+
+for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_count=10, timeout=timedelta(seconds=1)):
+    message = delivery.decode(NormalizeFile)
+    ...
+    worker.ack(delivery)
+```
+
+`Envelope.new()`는 UUIDv7 ID와 현재 시각을 채운다. `correlation_id`를 주지 않으면 새 흐름의 시작으로 보고 자기 ID를 쓴다. 봉투의 `time`과 `deadline`은 시간대가 있는 `datetime`만 받는다.
+
+`Message`의 `payload`에는 pydantic 모델 인스턴스를 넣는다. payload 타입이 정해지지 않은 `Message`(타입 인자 없음, `Message[Any]`, `Message[BaseModel]`)에 dict를 넣으면 `ValidationError`가 난다. `Message[모델]`과 그 하위 클래스는 dict나 JSON에서도 만들 수 있다. 이때 타입 인자는 실제 payload 모델로 준다. 여러 모델의 공통 상위 모델로 주면 dict나 JSON에서 만들 때 상위 모델의 필드만 남고 나머지는 오류 없이 사라진다.
+
+---
+
+## 전송 계약
+
+모든 `ITransport` 구현은 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(하네스는 가짜 시계를 쓴다) `test_in_memory_transport.py`에서만 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
+
+- 보낸 메시지는 받는 쪽이 아직 읽기 전이어도 남는다. `send()`는 봉투의 `attempt`를 1로 적는다. 다시 전달한 횟수는 전송이 센다.
+- 전송을 만들 때 `claim_idle`(기본 30초)과 `max_deliveries`(기본 5)를 받는다. `claim_idle`이 0 이하이거나 `max_deliveries`가 1보다 작으면 `ValueError`를 던진다. 같은 그룹의 소비자는 같은 `claim_idle`과 `max_deliveries`를 쓴다. 넘겨받을지와 DLQ로 옮길지를 읽는 쪽의 값으로 판단하기 때문이다(Redis `XAUTOCLAIM`도 같다).
+- 소비자 이름은 동시에 살아 있는 전송 객체마다 달라야 한다. 같은 이름의 전송 객체를 새로 만들면 재시작으로 보고, 이전 객체가 처리 중인 메시지를 복구해 가져간다. 스레드마다 전송 객체를 두면 이름에 스레드 번호를 붙인다.
+- `receive()`는 `max_count`가 1보다 작으면 `ValueError`를 던진다. 가져올 메시지가 없으면(읽을 수 없는 메시지만 있었어도) `timeout`까지 기다린 뒤 빈 목록을 돌려준다.
+- 같은 그룹 안에서는 메시지 하나를 소비자 하나만 받는다. 그룹이 다르면 각 그룹이 모두 받는다.
+- 그룹이 주소를 처음 읽으면, 그룹이 생기기 전에 보낸 메시지까지 주소에 남아 있는 메시지를 처음부터 받는다(Redis의 `XGROUP CREATE ... 0`). 서비스가 처음 뜨기 전에 쌓인 명령을 잃지 않기 위해서다. 새로 구독한 서비스가 이벤트를 어디까지 거슬러 받는지는 주소의 보관 정책이 정한다.
+- 그룹을 `None`으로 읽으면 그 주소를 혼자 읽는 소비자로 본다(inbox, inst 주소).
+- 전송 객체가 주소와 그룹을 처음 읽을 때는, 같은 소비자 이름으로 받아 두고 ack하지 못한 메시지를 모두 돌려줄 때까지 그것부터 `max_count`씩 돌려준다. 프로세스가 재시작해도 하던 일을 다시 처리하기 위해서다.
+- 받은 뒤 `claim_idle` 넘게 ack하지 않은 메시지는 같은 그룹의 소비자가 넘겨받는다. 받았던 소비자 자신도 다시 가져가므로, 인스턴스가 하나뿐이어도 처리하다 멈춘 메시지가 남지 않는다. 기다리는 중에 넘겨받을 수 있는 메시지가 생기면 `timeout`을 다 채우지 않고 돌려준다. Redis 구현은 블로킹 읽기가 새 항목에만 깨어나므로, 기다리는 동안에도 넘겨받을 메시지를 주기적으로 확인해야 한다.
+- `claim_idle`보다 오래 걸리는 처리는 중간에 `touch()`를 부른다. 넘겨받는 시점이 지금부터 `claim_idle` 뒤로 미뤄지고 `attempt`는 오르지 않는다. 이미 ack나 release를 했거나 다른 소비자에게 넘어간 메시지면 `False`를 돌려주므로, 그때는 처리를 멈춘다.
+- 같은 그룹으로 다시 전달될 때마다(release, 넘겨받기, 재시작 복구) `envelope.attempt`가 1씩 오른다. Redis Streams의 전달 횟수(delivery count)에 해당한다.
+- 같은 그룹에 `max_deliveries`번 넘게 전달하게 되는 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 처리하던 프로세스를 죽이는 메시지는 핸들러가 막을 수 없어서, 재시작할 때마다 다시 전달되는 것을 전송이 막는다. `release()`로 다시 시도한 횟수도 여기에 들어간다. DLQ 주소를 읽을 때는 이 한도를 적용하지 않는다. DLQ에서 몇 번 다시 시도할지는 운영자가 정한다.
+- `release()`는 메시지를 같은 그룹에서 곧바로 다시 가져갈 수 있게 돌려놓는다. 다른 그룹에는 영향이 없다.
+- `reject()`는 받은 필드를 DLQ 주소(`Address.dlq_for(address, group)`)로 옮기고 원본은 ack한다. 이 버전이 모르는 필드도 남기고, `attempt`에 이 그룹으로 다시 전달된 횟수를 더하며, 다시 보낼 곳을 알 수 있게 `origin_address`와 `origin_group` 필드를 더한다. 같은 전달을 두 번 reject해도 DLQ에는 한 번만 들어간다. DLQ 주소에서 받은 메시지를 reject하면 다시 옮기지 않고 ack만 하므로, 원본과 원래 주소는 그 DLQ에 그대로 남는다.
+- `claim_idle`이 지나 다른 소비자가 넘겨받은 뒤나, 이미 `release()`한 뒤에는 그 전달로 `touch()`, `release()`, `reject()`를 불러도 아무 일도 일어나지 않는다. 넘겨받은 소비자의 처리를 방해하지 않기 위해서다. `ack()`는 처리가 끝났다는 뜻이므로 그대로 반영한다.
+- 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryBroker.entries()`, Redis `XRANGE`).
+- 전달 보장은 최소 한 번이다. 같은 메시지가 두 번 올 수 있으므로 받는 쪽은 봉투의 `id`로 중복을 거른다.
+
+DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는 1부터 다시 센다. 그리고 그 주소를 읽는 모든 그룹이 다시 받는다. 이벤트 주소라면 실패한 그룹뿐 아니라 이미 처리한 그룹도 받으므로, 받는 쪽의 중복 제거에 기대야 한다. 실패한 그룹에만 다시 보내는 기능은 아직 없다.
+
+---
+
+## StreamCodec
+
+- 봉투 필드는 문자열 필드로 하나씩, 페이로드는 `payload` 필드 하나에 JSON으로 담는다. 값이 없는 필드는 담지 않는다.
+- 필드를 이름으로 읽고 모르는 필드는 버린다. 봉투에 필드를 추가해도 구버전이 새 메시지를 읽는다.
+- 새 필드와 달리 `kind`에 새 값을 추가하면 구버전은 그 메시지를 읽지 못하고 DLQ로 옮긴다. 그래서 `kind` 추가는 호환이 깨지는 변경으로 보고 봉투의 `specversion`을 올린다.
+- 받는 쪽은 자기가 아는 `specversion`(`Envelope.SPEC_VERSION`)보다 높은 메시지와 페이로드가 JSON이 아닌 메시지를 읽지 않는다. 호환이 깨지는 변경을 구버전이 잘못 해석하는 대신 DLQ로 보내기 위해서다. 보내는 쪽도 `content_type`이 JSON이 아닌 메시지는 인코딩하지 않는다.
+- 페이로드는 round trip 모드로 쓰므로 `Json[T]` 필드와 `computed_field`도 다시 읽힌다.
+- 페이로드는 alias가 있으면 alias로 쓰고, 읽을 때는 alias와 필드 이름을 모두 받는다. 모델이 `validate_by_alias=False`여도 읽힌다.
+- 페이로드 모델의 필드 이름을 바꿀 때는 `alias=`를 쓴다. `encode()`는 보내는 메시지마다 쓴 페이로드를 같은 모델로 다시 읽어 보고, 읽지 못하면 `ValueError`를 던진다. `serialization_alias`만 따로 쓴 모델이 여기에 걸린다.
+- 다시 읽히더라도 값이 바뀌는 필드는 페이로드 모델에 쓰지 않는다. `SecretStr`은 가려진 값(`**********`)으로, `exclude=True` 필드는 기본값으로 전달된다. 값이 같은지는 확인하지 않는다. private 상태, 추가 필드, 사용자 정의 타입처럼 같음을 일반적으로 판단할 수 없는 경우가 많기 때문이다.
+- pydantic 기본 설정은 NaN과 inf를 `null`로 쓴다. 그래서 `float` 필드에 NaN이 들어 있으면 `encode()`가 `ValueError`를 던지고, `float | None` 필드는 오류 없이 `None`으로 전달된다. NaN과 inf를 보내려면 페이로드 모델에 `ser_json_inf_nan="constants"`를 둔다.
+- 전송은 메시지 유형별 페이로드 타입을 모른다. 그래서 `Delivery`는 받은 필드를 그대로 들고 있고, 받는 쪽이 봉투의 `type`과 `version`으로 타입을 찾아 `decode()`한다.
+
+---
+
+## 새 전송 추가 방법
+
+1. `transport/`에 `ITransport` 구현을 추가한다. 생성자에서 소비자 이름(인스턴스 ID), `claim_idle`, `max_deliveries`를 받는다.
+2. `tests/test_messaging/conftest.py`의 `harness` 픽스처 params에 새 구현의 준비 코드를 추가한다. 준비 코드는 `TransportHarness`를 채운다.
+   - `make`: 소비자 이름으로 전송을 만든다.
+   - `make`는 `claim_idle`과 `max_deliveries`를 선택 인자로 받는다. 이 값을 바꿔야 하는 계약 테스트가 쓴다.
+   - `pass_claim_idle`: `claim_idle`이 지난 상태로 만든다.
+   - `send_raw`, `read_raw`: 코덱을 거치지 않고 필드를 그대로 쓰고 읽는다. 깨진 메시지와 모르는 필드를 확인할 때 쓴다.
+   - `close`: 테스트가 끝나면 남은 데이터를 지운다. 모든 테스트가 같은 주소를 쓰므로 외부 브로커를 쓰는 구현은 반드시 비운다.
+
+   이렇게 하면 계약 테스트 전체가 새 구현에 대해서도 돈다.

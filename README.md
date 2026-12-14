@@ -19,6 +19,7 @@ src/python_library/
 ├── job_queue/      # Job 큐 추상화
 ├── process/        # 멀티프로세스 기반 병렬 처리
 ├── thread/         # 멀티스레드 기반 병렬 처리
+├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약) · 선택 설치 messaging
 ├── category/       # 계층적 컴포넌트 조직 (Composite 패턴)
 ├── configure/      # conf 기반 설정 관리 (Singleton)
 ├── delegate/       # 타입 안전한 콜백 패턴 (Action, Func)
@@ -65,6 +66,7 @@ IDB (interface)
 | 새 저장소 (GCS 등) | `IStorage`, `IStorageClient`, `IStorageFactory`, `IStorageInfoFactory` | `storage/gcs/` |
 | 새 암호화 알고리즘 | `IPasswordCrypto`, `IPasswordCryptoHasher`, `IPasswordCryptoFactory`, `IPasswordCryptoInfoFactory` | `security/password/bcrypt/` |
 | 새 Job | `IJob` (`execute()` 구현) | `job/` |
+| 새 메시지 전송 (Redis Streams 등) | `ITransport` (전송 계약 테스트 통과) | `messaging/transport/` |
 
 ---
 
@@ -73,7 +75,11 @@ IDB (interface)
 ```
 # 파이썬 패키지 동기화(옵션 postgres 추가)
 $ uv sync --extra postgres
-# 파이썬 패키지 동기화(옵션 postgres 없이)
+# 파이썬 패키지 동기화(옵션 messaging 추가)
+$ uv sync --extra messaging
+# 파이썬 패키지 동기화(모든 옵션, 전체 테스트를 돌릴 때)
+$ uv sync --all-extras
+# 파이썬 패키지 동기화(옵션 없이)
 $ uv sync
 # pre-commit 실행
 $ uv run pre-commit install
