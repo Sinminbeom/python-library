@@ -1,71 +1,63 @@
-import boto3
-import json
 import io
+import json
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 
-def test_copy():
-    client = boto3.client(service_name="s3")
+def test_copy(s3_client, s3_location):
+    bucket = s3_location.bucket
+    s3_client.put_object(Bucket=bucket, Key=s3_location.key("test.txt"), Body=b"hello")
 
-    src_bucket_name = "python_library-dl-raw-dev"
-    src_path = "test/test.txt"
-    src_source = {"Bucket": src_bucket_name, "Key": src_path}
+    s3_client.copy_object(
+        CopySource={"Bucket": bucket, "Key": s3_location.key("test.txt")},
+        Bucket=bucket,
+        Key=s3_location.key("copied/test.txt"),
+    )
 
-    dst_bucket_name = "python_library-dl-raw-dev"
-    dst_path = "test/ttt/test.txt"
-
-    client.copy_object(CopySource=src_source, Bucket=dst_bucket_name, Key=dst_path)
-
-
-def test_list_objects():
-    bucket_name = "python_library-dl-raw-dev"
-
-    client = boto3.client(service_name="s3")
-
-    response = client.list_objects(Bucket=bucket_name)
-    print(response)
-
-    pass
+    obj = s3_client.get_object(Bucket=bucket, Key=s3_location.key("copied/test.txt"))
+    assert obj["Body"].read() == b"hello"
 
 
-def test_write():
-    client = boto3.client(service_name="s3")
+def test_list_objects(s3_client, s3_location):
+    bucket = s3_location.bucket
+    s3_client.put_object(Bucket=bucket, Key=s3_location.key("a.txt"), Body=b"a")
+    s3_client.put_object(Bucket=bucket, Key=s3_location.key("b.txt"), Body=b"b")
 
-    src_bucket = "python_library-dl-raw-dev"
-    src_key = "test/meta.json"
-    dst_bucket = "python_library-dl-raw-dev"
-    dst_key = "test/parquet/output.parquet"
+    response = s3_client.list_objects_v2(Bucket=bucket, Prefix=f"{s3_location.prefix}/")
 
-    # 1) src s3에서 파일 읽기 (예시는 CSV)
-    obj = client.get_object(Bucket=src_bucket, Key=src_key)
-    body = obj["Body"].read().decode("utf-8")
+    keys = sorted(obj["Key"] for obj in response["Contents"])
+    assert keys == [s3_location.key("a.txt"), s3_location.key("b.txt")]
 
-    # 1) JSON → Python 객체
-    data = json.loads(body)
 
-    # Arrow Table로 변환 (nested JSON 지원)
-    table = pa.Table.from_pylist([data])
+def test_write_json_as_parquet(s3_client, s3_location):
+    bucket = s3_location.bucket
+    meta = {"project": "test", "samples": [{"id": 1}, {"id": 2}]}
+    s3_client.put_object(
+        Bucket=bucket, Key=s3_location.key("meta.json"), Body=json.dumps(meta)
+    )
 
+    obj = s3_client.get_object(Bucket=bucket, Key=s3_location.key("meta.json"))
+    data = json.loads(obj["Body"].read().decode("utf-8"))
+    buffer = io.BytesIO()
+    pq.write_table(pa.Table.from_pylist([data]), buffer)
+    s3_client.put_object(
+        Bucket=bucket, Key=s3_location.key("output.parquet"), Body=buffer.getvalue()
+    )
+
+    written = s3_client.get_object(Bucket=bucket, Key=s3_location.key("output.parquet"))
+    assert pq.read_table(io.BytesIO(written["Body"].read())).to_pylist() == [meta]
+
+
+def test_read_parquet(s3_client, s3_location):
+    bucket = s3_location.bucket
+    table = pa.Table.from_pylist([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
     buffer = io.BytesIO()
     pq.write_table(table, buffer)
-    buffer.seek(0)
+    s3_client.put_object(
+        Bucket=bucket, Key=s3_location.key("input.parquet"), Body=buffer.getvalue()
+    )
 
-    client.put_object(Bucket=dst_bucket, Key=dst_key, Body=buffer.getvalue())
-    pass
+    obj = s3_client.get_object(Bucket=bucket, Key=s3_location.key("input.parquet"))
 
-
-def test_read():
-    client = boto3.client(service_name="s3")
-    bucket = "python_library-dl-raw-dev"
-    key = "test/parquet/output.parquet"
-
-    obj = client.get_object(Bucket=bucket, Key=key)
-    body = obj["Body"].read()
-
-    table = pq.read_table(io.BytesIO(body))
-
-    print()
-    print(table)
-
-    pass
+    assert pq.read_table(io.BytesIO(obj["Body"].read())).equals(table)
