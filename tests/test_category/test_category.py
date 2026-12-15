@@ -1,7 +1,7 @@
 from python_library.category.app_category import AppCategory
 from python_library.category.category_action import CategoryAction
 from python_library.category.category_group import CategoryGroup
-from tests.test_category.enum_category import E_CATE, E_CATE_META_ELE
+from enum_category import E_CATE, E_CATE_META_ELE
 
 
 class TestCategory(AppCategory):
