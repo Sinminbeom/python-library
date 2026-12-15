@@ -38,4 +38,6 @@ reportOptionalContextManager = "none"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+# "."은 테스트 모듈을 tests.<...> 이름으로 import하는 곳을 위해 넣는다:
+# test_category의 tests. 절대 import, spawn·forkserver 자식의 테스트 모듈 import(--import-mode=importlib)
+pythonpath = ["src", "."]
