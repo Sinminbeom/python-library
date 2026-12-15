@@ -1,80 +1,95 @@
-import time
 import os
+from collections.abc import Iterator
+from typing import List, Tuple
 
-from python_library.job.job import IJob
+import pytest
+
 from python_library.process.multi_process_manager import MultiProcessManager
-from python_library.process.process import abProcess
+from python_library.process.queue_process import QueueProcessing
+
+WORKER_COUNT = 2
+
+Reply = Tuple[str, int, int]
 
 
-class TestJob(IJob):
-    def __init__(self):
+class DoublingWorker(QueueProcessing):
+    def __init__(self, reply_to: str) -> None:
         super().__init__()
-
-    def execute(self) -> None:
-        pass
-
-
-class TestProcess(abProcess):
-    def __init__(self):
-        super().__init__()
-        pass
+        self._reply_to = reply_to
 
     def action(self) -> None:
-        while True:
-            time.sleep(1)
+        item = self.pop_shared_job_queue(timeout=0.1)
+        if item is None:
+            item = self.pop_shared_queue(self.name)
+        if item is None:
+            return
 
-            job = self.pop_shared_queue(self.name)
-            # job = self.pop_shared_job_queue()
-            if job is None:
-                continue
-
-            print(f"pid : {os.getpid()}")
-
-            job.execute()
+        self.push_shared_queue(self._reply_to, (self.name, item * 2, os.getpid()))
 
 
-class TestMultiProcessManager(MultiProcessManager):
-    def __init__(self):
-        super().__init__()
-        pass
-
-    def action(self) -> None:
-        while True:
-            time.sleep(1)
-
-            job = self.pop_shared_queue(self.name)
-
-            if job is None:
-                continue
-
-            job.execute()
+Started = Tuple[MultiProcessManager, List[DoublingWorker]]
 
 
-def main():
-    process1 = TestProcess()
-    process2 = TestProcess()
+@pytest.fixture
+def started(forkserver: None) -> Iterator[Started]:
+    manager = MultiProcessManager()
+    workers = [DoublingWorker(reply_to=manager.name) for _ in range(WORKER_COUNT)]
+    for worker in workers:
+        manager.append(worker)
 
-    multi_process_manager = TestMultiProcessManager()
-    multi_process_manager.append(process1)
-    multi_process_manager.append(process2)
+    manager.start()
+    yield manager, workers
 
-    # multi_process_manager.push_shared_job_queue(TestJob())
-    # multi_process_manager.push_shared_job_queue(TestJob())
-    # multi_process_manager.push_shared_job_queue(TestJob())
+    manager.stop()
+    manager.join(timeout=10)
 
-    multi_process_manager.push_shared_queue("TestProcess1", TestJob())
-    multi_process_manager.push_shared_queue("TestProcess2", TestJob())
-    multi_process_manager.push_shared_queue("TestMultiProcessManager1", TestJob())
-    #
-    # multi_process_manager.push_shared_queue("process2", TestJob())
-    # multi_process_manager.push_shared_queue("process2", TestJob())
-    # multi_process_manager.push_shared_queue("process2", TestJob())
-
-    multi_process_manager.start()
-
-    while True:
-        time.sleep(2)
+    # 멈추지 않은 워커가 남으면 multiprocessing의 종료 처리가 join에서 막혀 pytest 전체가 끝나지 않는다.
+    # 워커 join은 매니저 스레드가 하고 있으므로 여기서는 terminate만 하고 매니저 스레드를 기다린다.
+    if manager.is_alive():
+        for worker in workers:
+            if worker.pid is not None:
+                worker.terminate()
+        manager.join(timeout=10)
+        pytest.fail("workers did not stop within 10s after manager.stop()")
 
 
-if __name__ == "__main__":
-    main()
+def _collect(manager: MultiProcessManager, count: int) -> List[Reply]:
+    replies: List[Reply] = []
+    for _ in range(count):
+        reply = manager.pop_shared_queue(manager.name, timeout=10)
+        assert reply is not None
+        replies.append(reply)
+    return replies
+
+
+def test_shared_jobs_are_handled_in_child_processes(started: Started):
+    manager, _ = started
+    values = list(range(10))
+    for value in values:
+        manager.push_shared_job_queue(value)
+
+    replies = _collect(manager, len(values))
+
+    assert sorted(doubled for _, doubled, _ in replies) == [v * 2 for v in values]
+    assert os.getpid() not in {pid for _, _, pid in replies}
+
+
+def test_named_queue_reaches_only_its_worker(started: Started):
+    manager, workers = started
+    sent = {worker.name: index for index, worker in enumerate(workers)}
+    for name, value in sent.items():
+        manager.push_shared_queue(name, value)
+
+    replies = _collect(manager, len(workers))
+
+    assert {name: doubled // 2 for name, doubled, _ in replies} == sent
+
+
+def test_stop_ends_manager_and_workers(started: Started):
+    manager, workers = started
+
+    manager.stop()
+    manager.join(timeout=10)
+
+    assert not manager.is_alive()
+    assert [w.exitcode for w in workers] == [0] * WORKER_COUNT

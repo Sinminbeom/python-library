@@ -131,6 +131,15 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 `ClassNameGenerator`를 통해 이름을 지정하지 않으면 `MyProcess1`, `MyProcess2`처럼 클래스별로 순번이 붙는다.
 `push_shared_queue("MyProcess1", job)` 형태로 이름을 키로 사용하므로 정확한 이름 확인이 중요하다.
 
+이름이 겹쳐도 `MultiProcessManager.append()`는 오류를 내지 않고 두 프로세스가 같은 큐를 나눠 쓰게 한다. 자동 이름은 다음 경우에 겹칠 수 있으므로, 이때는 `name`을 직접 지정해 겹치지 않게 한다.
+
+- `name`을 직접 지정한 이름과 자동 이름이 같은 경우: 순번은 직접 지정한 이름을 보지 않고 센다.
+- 매니저와 프로세스의 클래스 이름이 같은 경우: 매니저(`abThread`)와 프로세스(`abProcess`)는 순번을 따로 세지만 같은 공유 큐 dict에 이름을 등록한다.
+- 여러 스레드가 동시에 프로세스를 만드는 경우: 순번을 세는 동안 잠그지 않는다.
+- 자식 프로세스 안에서 프로세스를 만드는 경우: 순번은 프로세스마다 따로 센다.
+  - forkserver(Python 3.14부터 macOS를 제외한 POSIX의 기본값)와 spawn(macOS·Windows의 기본값)에서는 자식마다 1부터 다시 세므로, 자식이 만든 `MyProcess1`이 부모의 `MyProcess1`과 겹친다.
+  - fork에서는 자식이 fork 시점의 순번을 복사해 이어 세므로, 형제 자식끼리 같은 순번을 받고 부모가 fork 뒤에 만드는 이름과도 겹친다.
+
 ### Event 기반 정지
 
 `stop()` 호출 시 내부 `multiprocessing.Event`를 set한다.

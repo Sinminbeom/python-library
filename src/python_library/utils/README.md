@@ -27,10 +27,12 @@ gen(my_thread, "custom-name")   # → "custom-name"
 `push_shared_queue("MyProcess1", job)` 형태로 사용하므로,
 자동 생성된 이름이 몇 번인지 인지하고 사용해야 한다.
 
+카운터는 인스턴스(`abProcess`·`abThread`에서는 클래스 속성)마다, 프로세스마다 따로 있다. 그래서 자식 프로세스 안에서 만든 이름은 부모 쪽 이름과 겹칠 수 있다. 겹치는 경우와 피하는 방법은 [process README의 "이름 자동 생성"](../process/README.md#이름-자동-생성)을 따른다.
+
 ### 사용 예시 (abProcess 내부)
 
 ```python
-class abProcess(ABC, Process):
+class abProcess(Process, IProcess):
     _name_gen = ClassNameGenerator()
 
     def __init__(self, name: str | None = None) -> None:
