@@ -1,9 +1,11 @@
-from typing import Any, cast
+import pickle
+from typing import Any, TypeVar, cast
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
 from python_library.messaging.protocol import Message
+from python_library.messaging.protocol.message import P
 
 
 class _Note(BaseModel):
@@ -55,3 +57,10 @@ def test_messages_with_mutable_payload_are_hashable(make_message):
     same = Message(envelope=message.envelope, payload=message.payload)
 
     assert len({message, same}) == 1
+
+
+def test_module_level_p_keeps_working_as_in_3_1_0():
+    assert isinstance(P, TypeVar)
+    assert P.__bound__ is BaseModel
+    assert Message[P] is Message
+    assert pickle.loads(pickle.dumps(P)) is P

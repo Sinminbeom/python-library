@@ -3,7 +3,7 @@
 공통으로 사용하는 Python 핵심 라이브러리.
 로깅, 데이터베이스, 클라우드 저장소, 멀티프로세싱/스레딩, 보안 등 반복 구현이 필요한 인프라 기능을 추상화해 제공한다.
 
-> **Python >= 3.11** / 현재 버전: `pyproject.toml`의 `[project] version` 참고
+> **Python >= 3.14** / 현재 버전: `pyproject.toml`의 `[project] version` 참고
 
 ---
 
