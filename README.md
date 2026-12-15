@@ -147,6 +147,13 @@ $ uv run pytest --cov=python_library
 $ uv run pytest tests/test_logger/
 ```
 
+외부 환경이 필요한 테스트는 아래 환경 변수가 없으면 skip된다. skip 사유는 `uv run pytest -rs`로 확인한다.
+
+| 대상 | 환경 변수 | 비고 |
+|------|-----------|------|
+| `tests/test_boto3`, `tests/test_storage` | `PYTHON_LIBRARY_TEST_S3_BUCKET` | 기본 AWS 자격 증명을 쓴다. 버킷 안 `python-library-test/<uuid>/` 아래에 쓰고 테스트가 끝나면 지운다. VersionId 없이 지우므로 버전 관리를 쓰지 않는 버킷을 지정한다 |
+| `tests/test_db` | `PYTHON_LIBRARY_TEST_PG_URL`, `PYTHON_LIBRARY_TEST_PG_USER`, `PYTHON_LIBRARY_TEST_PG_PASSWORD` | `postgres` extra(psycopg)가 필요하다. 임시 테이블만 쓰고 기존 테이블은 건드리지 않는다. 연결이 안 될 때 오래 기다리지 않도록 URL에 `connect_timeout`을 둔다 (예: `postgresql://host:5432/db?sslmode=require&connect_timeout=3`) |
+
 ---
 
 ## 버전 관리 규칙

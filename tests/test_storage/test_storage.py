@@ -1,95 +1,89 @@
+import pytest
+
 from python_library.storage.s3.s3_storage_factory import S3StorageFactory
 from python_library.storage.s3.s3_storage_info_factory import S3StorageInfoFactory
 from python_library.storage.upload_options import UploadOptions
 
 
-def test_upload():
-    src_path = "C:\\Users\\shinminbeom\\fefefe.txt"
-    dst_path = "/oncx-dl-raw-dev/test/fefefe.txt"
-
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    storage.upload(src_path, dst_path)
-    pass
+@pytest.fixture
+def storage(s3_location):
+    s = S3StorageFactory(S3StorageInfoFactory()).create_storage()
+    s.connect()
+    yield s
+    s.disconnect()
 
 
-def test_upload_metadata():
-    src_path = "C:\\Users\\shinminbeom\\fefefe.txt"
-    dst_path = "/oncx-dl-raw-dev/test/fefefe.txt"
+def test_upload(storage, s3_location, tmp_path):
+    src_path = tmp_path / "upload.txt"
+    src_path.write_bytes(b"upload")
 
+    storage.upload(str(src_path), s3_location.path("upload.txt"))
+
+    assert storage.read(s3_location.path("upload.txt")) == b"upload"
+
+
+def test_upload_metadata(storage, s3_client, s3_location, tmp_path):
+    src_path = tmp_path / "upload.txt"
+    src_path.write_bytes(b"upload")
     options = UploadOptions(metadata={"test": "test1"}, tagging={"test": "test2"})
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    storage.upload(src_path, dst_path, options)
-    print(storage.to_url(dst_path))
-    pass
+    storage.upload(str(src_path), s3_location.path("upload.txt"), options)
+
+    key = s3_location.key("upload.txt")
+    head = s3_client.head_object(Bucket=s3_location.bucket, Key=key)
+    tags = s3_client.get_object_tagging(Bucket=s3_location.bucket, Key=key)
+    assert head["Metadata"] == {"test": "test1"}
+    assert tags["TagSet"] == [{"Key": "test", "Value": "test2"}]
 
 
-def test_write():
-    dst_path = "/oncx-dl-raw-dev/test/write_test.txt"
-
+def test_write(storage, s3_location):
     options = UploadOptions(metadata={"test": "test1"}, tagging={"test": "test2"})
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    storage.write(dst_path, b"hello world", options)
-    print(storage.to_url(dst_path))
-    pass
+    storage.write(s3_location.path("write.txt"), b"hello world", options)
+
+    assert storage.read(s3_location.path("write.txt")) == b"hello world"
 
 
-def test_download():
-    src_path = "/oncx-dl-raw-dev/test/fefefe.txt"
-    dst_path = "C:\\Users\\shinminbeom\\fefefe.txt"
+def test_download(storage, s3_location, tmp_path):
+    storage.write(s3_location.path("download.txt"), b"download")
+    dst_path = tmp_path / "download.txt"
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    storage.download(src_path, dst_path)
-    pass
+    storage.download(s3_location.path("download.txt"), str(dst_path))
+
+    assert dst_path.read_bytes() == b"download"
 
 
-def test_get_file_list():
-    path = "/oncx-dl-raw-dev"
+def test_get_file_list(storage, s3_location):
+    storage.write(s3_location.path("a.txt"), b"a")
+    storage.write(s3_location.path("sub/b.txt"), b"b")
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    file_list = storage.get_file_list(path)
-    print()
+    file_list = storage.get_file_list(s3_location.path())
 
-    for file in file_list:
-        print(file)
-
-
-def test_read():
-    path = "/oncx-dl-raw-dev/test/meta.json"
-
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    data = storage.read(path)
-    print(data.decode("utf-8"))
+    assert sorted(f.get_file_path() for f in file_list) == [
+        s3_location.path("a.txt"),
+        s3_location.path("sub/b.txt"),
+    ]
 
 
-def test_copy():
-    src_path = "/oncx-dl-raw-dev/test/test.txt"
-    dst_path = "/oncx-dl-raw-dev/test/ttt/test.txt"
+def test_read(storage, s3_location):
+    storage.write(s3_location.path("meta.json"), '{"name": "테스트"}'.encode())
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    storage.copy(src_path, dst_path)
+    data = storage.read(s3_location.path("meta.json"))
+
+    assert data.decode("utf-8") == '{"name": "테스트"}'
 
 
-def test_is_exists():
-    path = "/khulab-miracurenas01/Proteomics/astral_data/TEST_PROJECT/meta.json"
+def test_copy(storage, s3_location):
+    storage.write(s3_location.path("test.txt"), b"copy")
 
-    storage_factory = S3StorageFactory(S3StorageInfoFactory())
-    storage = storage_factory.create_storage()
-    storage.connect()
-    is_exists = storage.is_exists(path)
-    print(is_exists)
+    storage.copy(s3_location.path("test.txt"), s3_location.path("copied/test.txt"))
+
+    assert storage.read(s3_location.path("copied/test.txt")) == b"copy"
+
+
+def test_is_exists(storage, s3_location):
+    storage.write(s3_location.path("dir/meta.json"), b"{}")
+
+    assert storage.is_exists(s3_location.path("dir/meta.json"))
+    assert storage.is_exists(s3_location.path("dir/"))
+    assert not storage.is_exists(s3_location.path("missing.json"))
