@@ -21,7 +21,17 @@ MultiProcessManager             # 여러 프로세스를 묶어서 관리 (abThr
 `QueueProcess`를 상속하고 `action()`만 구현한다. 공유 큐가 필요 없으면 `abProcess`를 상속한다.
 
 ```python
+import os
+import time
+
+from python_library.job.job import IJob
 from python_library.process.queue_process import QueueProcess
+
+
+class MyJob(IJob):
+    def execute(self) -> None:
+        print("job executed")
+
 
 class MyProcess(QueueProcess):
     def action(self) -> None:
@@ -37,7 +47,7 @@ class MyProcess(QueueProcess):
 ### 2. 매니저 정의
 
 `MultiProcessManager`를 상속하고 `action()`을 구현한다.
-매니저 자체도 스레드로 동작하며, 하위 프로세스를 시작하고 관리한다.
+매니저 자체도 스레드로 동작하며, 하위 프로세스를 시작하고 관리한다. 1~3절의 코드를 한 파일에 이어 붙이면 그대로 실행된다.
 
 ```python
 from python_library.process.multi_process_manager import MultiProcessManager
@@ -55,23 +65,32 @@ class MyManager(MultiProcessManager):
 ### 3. 조립 및 실행
 
 ```python
-process1 = MyProcess()
-process2 = MyProcess()
+if __name__ == "__main__":
+    process1 = MyProcess()
+    process2 = MyProcess()
 
-manager = MyManager()
-manager.append(process1)
-manager.append(process2)
+    manager = MyManager()
+    manager.append(process1)
+    manager.append(process2)
 
-# 이름 지정 큐: 특정 프로세스에만 전달
-manager.push_shared_queue("MyProcess1", MyJob())
-manager.push_shared_queue("MyProcess2", MyJob())
-manager.push_shared_queue("MyManager1", MyJob())  # 매니저 자신의 큐
+    # 이름 지정 큐: 특정 프로세스에만 전달
+    manager.push_shared_queue("MyProcess1", MyJob())
+    manager.push_shared_queue("MyProcess2", MyJob())
+    manager.push_shared_queue("MyManager1", MyJob())  # 매니저 자신의 큐
 
-manager.start()
+    manager.start()
 
-while True:
-    time.sleep(2)
+    while True:
+        time.sleep(2)
 ```
+
+Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 시작 방식이 `fork`에서 `forkserver`로 바뀌었다. 이 패키지는 시작 방식을 따로 정하지 않으므로 다음을 지킨다.
+
+- 매니저를 만들고 프로세스를 시작하는 코드는 모두 `if __name__ == "__main__":` 아래에 둔다. `MultiProcessManager()`를 만드는 것만으로도 `multiprocessing.Manager()`가 서버 프로세스를 띄우기 때문에, 시작 호출만 보호해서는 안 된다. 자식 프로세스가 실행 파일을 다시 import할 때 프로세스를 또 띄우지 않게 하기 위해서다.
+- REPL이나 Jupyter에서 정의한 프로세스 클래스는 자식이 찾지 못한다. 이런 환경에서는 프로세스 클래스를 별도 모듈에 정의하고 import해서 쓴다.
+- `abProcess` 하위 클래스는 모듈 최상단에 정의하고, pickle할 수 없는 값(`threading.Lock` 같은 threading 동기화 객체, 람다, 열린 연결 등)을 속성으로 들고 시작하지 않는다. 자식 프로세스로 넘길 때 객체를 pickle하기 때문이다. 이런 값은 `action()` 안에서 만든다. `multiprocessing.Lock`, `Event`, `Queue`처럼 프로세스 사이에 공유하는 동기화 객체는 pickle되므로 속성으로 들고 시작해도 된다.
+- `if __name__ == "__main__":` 안에서 정한 실행 중 상태는 자식에 이어지지 않는다. `AppLogger.set_config()`, `AppConfig.set_config()` 같은 클래스 수준 설정과 싱글턴 인스턴스가 여기에 해당하므로, 자식에서 쓰려면 `action()` 안에서 다시 설정한다.
+- 보호 밖 모듈 최상단의 코드는 사정이 다르다. forkserver는 실행 파일을 미리 한 번 import해 두고 그 상태에서 자식을 만들기 때문에, 최상단 코드는 forkserver에서 한 번 더 실행되고 그 결과가 자식에 이어진다. 하지만 연결 같은 부수 효과도 한 번 더 생기므로 여기에 기대지 말고, 자식이 쓸 상태는 `action()` 안에서 만든다.
 
 ---
 

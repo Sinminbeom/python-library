@@ -1,8 +1,8 @@
 [project]
 name = "python-library"
-version = "3.1.0"
+version = "3.2.0"
 description = "python library"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "argon2-cffi>=25.1.0",
     "boto3>=1.42.0",
@@ -12,11 +12,10 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = [
-    "psycopg[binary]>=3.2.1",
+    "psycopg[binary]>=3.2.10",
 ]
 messaging = [
     "pydantic>=2.12",
-    "uuid6>=2024.7.10 ; python_full_version < '3.14'",
 ]
 
 [tool.setuptools.packages.find]

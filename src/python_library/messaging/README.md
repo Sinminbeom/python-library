@@ -3,7 +3,7 @@
 여러 프로세스와 서버가 메시지로 통신하기 위한 코어 패키지.
 지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현이 들어 있다. Redis Streams 구현과 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
 
-선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic, Python 3.14 미만이면 uuid6도 설치된다).
+선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic이 함께 설치된다).
 
 ## 클래스 구조
 

@@ -2,8 +2,10 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Self
 
+from pydantic import BaseModel
+
 from python_library.messaging.protocol.envelope import Envelope
-from python_library.messaging.protocol.message import Message, P
+from python_library.messaging.protocol.message import Message
 from python_library.messaging.protocol.stream_codec import StreamCodec
 
 
@@ -69,7 +71,7 @@ class Delivery:
             fields=_ReadOnlyFields(fields),
         )
 
-    def decode(self, payload_type: type[P]) -> Message[P]:
+    def decode[P: BaseModel](self, payload_type: type[P]) -> Message[P]:
         return Message(
             envelope=self.envelope,
             payload=StreamCodec.parse_payload(

@@ -1,10 +1,10 @@
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from python_library.messaging.protocol.envelope import Envelope
-from python_library.messaging.protocol.message import Message, P
+from python_library.messaging.protocol.message import Message
 
 
 class StreamCodec:
@@ -19,7 +19,7 @@ class StreamCodec:
     INT: ClassVar[TypeAdapter[int]] = TypeAdapter(int)
 
     @classmethod
-    def encode(cls, message: Message[P]) -> dict[str, str]:
+    def encode[P: BaseModel](cls, message: Message[P]) -> dict[str, str]:
         """메시지를 필드로 바꾼다.
 
         봉투의 ``content_type``이 JSON이 아니거나, 쓴 페이로드를 같은 모델로 다시 읽을 수 없으면 ``ValueError``를 던진다.
@@ -92,13 +92,15 @@ class StreamCodec:
         cls.ANY_JSON.validate_json(payload)
 
     @staticmethod
-    def parse_payload(payload: str, payload_type: type[P]) -> P:
+    def parse_payload[P: BaseModel](payload: str, payload_type: type[P]) -> P:
         # encode()는 alias로 쓰므로 alias로 읽는다. 모델이 validate_by_alias=False여도 읽히도록 by_alias를 직접 켜고,
         # alias가 없는 필드는 이름으로 읽도록 by_name도 켠다.
         return payload_type.model_validate_json(payload, by_alias=True, by_name=True)
 
     @classmethod
-    def decode(cls, fields: Mapping[str, str], payload_type: type[P]) -> Message[P]:
+    def decode[P: BaseModel](
+        cls, fields: Mapping[str, str], payload_type: type[P]
+    ) -> Message[P]:
         return Message(
             envelope=cls.decode_envelope(fields),
             payload=cls.parse_payload(cls.decode_payload(fields), payload_type),

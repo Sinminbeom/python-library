@@ -1,5 +1,4 @@
 import importlib.util
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -8,15 +7,12 @@ import pytest
 
 # pytest는 test로 시작하는 폴더의 conftest를 수집 전에 미리 import한다. messaging extra 없이 설치해
 # 의존성이 없을 때 여기서 import가 실패하면 전체 테스트가 멈추므로, 이 폴더의 테스트 모듈은 import하지 않고 skipped로 보고한다.
-_REQUIRED = ["pydantic"] if sys.version_info >= (3, 14) else ["pydantic", "uuid6"]
-_MISSING = [name for name in _REQUIRED if importlib.util.find_spec(name) is None]
-
-if _MISSING:
+if importlib.util.find_spec("pydantic") is None:
 
     class _SkippedModule(pytest.Module):
         def collect(self):
             pytest.skip(
-                f"missing {', '.join(_MISSING)} (uv sync --extra messaging)",
+                "missing pydantic (uv sync --extra messaging)",
                 allow_module_level=True,
             )
 

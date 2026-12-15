@@ -1,16 +1,10 @@
-import sys
 from datetime import UTC, datetime
 from typing import ClassVar, Self
-from uuid import UUID
+from uuid import UUID, uuid7
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from python_library.messaging.protocol.message_kind import E_MESSAGE_KIND
-
-if sys.version_info >= (3, 14):
-    from uuid import uuid7
-else:
-    from uuid6 import uuid7
 
 
 class Envelope(BaseModel):
