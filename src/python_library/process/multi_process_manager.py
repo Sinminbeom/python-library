@@ -77,3 +77,26 @@ class MultiProcessManager(abThread, Generic[T]):
             process.stop()
 
         super().stop()
+
+    def shutdown(self, timeout: float = 10.0) -> None:
+        """하위 프로세스에 정지를 알리고 ``multiprocessing.Manager`` 서버 프로세스를 종료한다.
+
+        ``stop()``으로 정지를 알리고 매니저 스레드가 하위 프로세스를 거두기를 최대 ``timeout``초 기다린다.
+        그때까지 매니저 스레드가 끝나지 않으면 하위 프로세스에 ``terminate()``를 보내고 최대 ``timeout``초 더 기다린다.
+        매니저 스레드가 이미 끝났거나 시작하지 않았으면 하위 프로세스를 기다리거나 terminate하지 않는다.
+        도중에 예외가 나도 Manager 서버 프로세스는 종료한다.
+        매니저 스레드 밖에서 부른다. 종료 뒤에는 공유 큐를 쓸 수 없다. 여러 번 불러도 된다.
+        """
+        try:
+            self.stop()
+            if self.is_alive():
+                self.join(timeout)
+            if self.is_alive():
+                # 매니저 스레드가 하위 프로세스를 join하는 중이다. is_alive()로 확인하면 forkserver에서
+                # 두 스레드가 종료 상태를 함께 읽어 exitcode가 255로 남으므로 pid로만 고르고 terminate한다.
+                for process in self._process_list:
+                    if process.pid is not None:
+                        process.terminate()
+                self.join(timeout)
+        finally:
+            self._manager.shutdown()
