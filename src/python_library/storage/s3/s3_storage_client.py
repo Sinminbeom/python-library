@@ -116,7 +116,8 @@ class S3StorageClient(IStorageClient):
 
             paginator = self._client.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=bucket, Prefix=key):
-                for obj in page["Contents"]:
+                # 결과가 0건인 페이지에는 Contents 키가 없다
+                for obj in page.get("Contents", []):
                     files.append(
                         StorageFile(f"/{bucket}/{obj['Key']}", obj["LastModified"])
                     )
@@ -154,6 +155,16 @@ class S3StorageClient(IStorageClient):
 
     def is_exists(self, path: str) -> bool:
         bucket, key = self._parse_s3_path(path)
+        if not key:
+            # 버킷 루트는 키가 비어 head_object가 파라미터 검증에서 실패하므로 버킷 존재로 판단한다
+            try:
+                self._client.head_bucket(Bucket=bucket)
+                return True
+            except ClientError as e:
+                if e.response["Error"]["Code"] != "404":
+                    raise
+                return False
+
         try:
             self._client.head_object(Bucket=bucket, Key=key)
             return True
@@ -161,7 +172,17 @@ class S3StorageClient(IStorageClient):
             if e.response["Error"]["Code"] != "404":
                 raise
 
-        response = self._client.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
+        # "/" 경계를 붙여 조회해야 report.csv.bak 같은 이름 앞부분만 같은 객체를 폴더로 보지 않는다
+        prefix = key if key.endswith("/") else key + "/"
+        try:
+            response = self._client.list_objects_v2(
+                Bucket=bucket, Prefix=prefix, MaxKeys=1
+            )
+        except ClientError as e:
+            # head_object는 버킷이 없어도 404만 주므로 버킷 부재는 여기서 드러난다
+            if e.response["Error"]["Code"] != "NoSuchBucket":
+                raise
+            return False
         return response.get("KeyCount", 0) > 0
 
     def copy(self, src_path: str, dst_path: str) -> None:
