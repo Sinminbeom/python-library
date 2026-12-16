@@ -23,6 +23,13 @@ class IProcess(ABC):
     def join(self) -> None: ...
 
     @abstractmethod
+    def terminate(self) -> None: ...
+
+    @property
+    @abstractmethod
+    def pid(self) -> int | None: ...
+
+    @abstractmethod
     def close(self) -> None: ...
 
     @abstractmethod

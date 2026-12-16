@@ -80,8 +80,8 @@ if __name__ == "__main__":
 
     manager.start()
 
-    while True:
-        time.sleep(2)
+    time.sleep(10)
+    manager.shutdown()  # 하위 프로세스와 Manager 서버 프로세스까지 종료
 ```
 
 Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 시작 방식이 `fork`에서 `forkserver`로 바뀌었다. 이 패키지는 시작 방식을 따로 정하지 않으므로 다음을 지킨다.
@@ -147,6 +147,40 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 
 `manager.stop()`은 관리 중인 모든 하위 프로세스에 `stop()`을 전파한다.
 큐에서 기다리는 프로세스는 `pop`의 `timeout`이 지난 뒤 `is_stop()`을 확인하고 종료하므로, 루프는 반드시 `while not self.is_stop()`으로 작성한다.
+
+### 종료 (shutdown)
+
+`MultiProcessManager()`는 공유 큐를 들고 있는 `multiprocessing.Manager()` 서버 프로세스를 띄운다.
+`stop()`은 정지 신호만 보내고 이 서버를 끝내지 않으므로, 다 쓴 매니저는 `shutdown(timeout)`으로 정리한다.
+부르지 않으면 서버 프로세스가 GC나 인터프리터 종료 때까지 남아, 매니저를 여러 번 만드는 코드에서 프로세스와 소켓이 쌓인다.
+
+`shutdown(timeout)`은 다음 순서로 동작한다. 매니저 스레드 밖에서 부르고, 여러 번 불러도 된다.
+
+1. `stop()`으로 매니저와 하위 프로세스에 정지를 알린다.
+2. 매니저 스레드가 하위 프로세스를 거두고 끝나기를 최대 `timeout`초 기다린다.
+3. 그때까지 끝나지 않으면 하위 프로세스에 `terminate()`(SIGTERM)를 보내고 최대 `timeout`초 더 기다린다. 여기까지 최대 `2 × timeout`초 걸린다. terminate된 프로세스의 `exitcode`는 `-SIGTERM`이다.
+4. Manager 서버 프로세스를 종료한다. 앞 단계에서 예외가 나도 종료한다. 이후로는 공유 큐를 쓸 수 없다. 서버는 보통 바로 끝나지만, 늦으면 `multiprocessing`이 1초씩 기다리며 terminate·kill하므로 최대 약 2초가 더 걸린다.
+
+2·3번은 매니저 스레드가 살아 있을 때만 한다. `action()` 예외로 매니저 스레드가 먼저 끝났거나, 매니저 스레드를 시작하지 않고 하위 프로세스를 직접 시작했다면, 하위 프로세스는 1번의 정지 신호만 받고 `shutdown()`은 기다리지 않고 서버를 끈다. SIGTERM 핸들러를 단 하위 프로세스는 3번 뒤에도 살아 있을 수 있고, 남은 non-daemon 프로세스는 인터프리터 종료를 막는다.
+
+Ctrl+C(SIGINT)는 포그라운드 프로세스 그룹 전체에 전달되므로, 하위 프로세스는 `shutdown()`과 무관하게 `KeyboardInterrupt`로 먼저 끝난다.
+
+2번 단계 안에 끝난 하위 프로세스는 진행 중인 `action()`을 마치고 정상 종료한다. 3번 단계에서 terminate된 프로세스는 Python 코드가 더 실행되지 않고 바로 끝나므로 다음 문제가 생긴다.
+
+- 처리 중이던 작업과, 큐에서 꺼냈지만 아직 처리하지 못한 잡이 사라진다.
+- `finally`·`atexit`·`with` 정리 코드(파일 flush, 임시 파일 삭제, 트랜잭션 커밋 등)가 실행되지 않는다.
+- 잡고 있던 `multiprocessing.Lock` 같은 동기화 객체가 풀리지 않아, 같은 객체를 기다리는 다른 프로세스가 멈출 수 있다.
+
+terminate까지 가지 않으려면 하위 프로세스의 루프를 `while not self.is_stop()`으로 작성하고, `timeout`을 `action()` 한 번에 걸리는 시간보다 길게 준다.
+
+`shutdown()`은 큐에 남은 잡을 처리하지 않고 Manager 서버와 함께 버린다. 하위 프로세스가 공유 큐에 넣은 결과를 읽어야 하면 `shutdown()` 전에 읽는다.
+
+```python
+manager.stop()
+manager.join()
+result = manager.pop_shared_queue(manager.name, timeout=1)  # Manager 서버가 살아 있을 때 읽는다
+manager.shutdown()
+```
 
 ### 예외 처리 (on_exception)
 

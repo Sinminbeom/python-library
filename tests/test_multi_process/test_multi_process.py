@@ -40,17 +40,13 @@ def started(forkserver: None) -> Iterator[Started]:
     manager.start()
     yield manager, workers
 
-    manager.stop()
-    manager.join(timeout=10)
+    manager.shutdown(timeout=10)
 
-    # 멈추지 않은 워커가 남으면 multiprocessing의 종료 처리가 join에서 막혀 pytest 전체가 끝나지 않는다.
-    # 워커 join은 매니저 스레드가 하고 있으므로 여기서는 terminate만 하고 매니저 스레드를 기다린다.
     if manager.is_alive():
-        for worker in workers:
-            if worker.pid is not None:
-                worker.terminate()
-        manager.join(timeout=10)
-        pytest.fail("workers did not stop within 10s after manager.stop()")
+        pytest.fail("manager thread did not stop within shutdown()")
+    exitcodes = [worker.exitcode for worker in workers]
+    if exitcodes != [0] * WORKER_COUNT:
+        pytest.fail(f"workers did not stop cleanly within 10s: exitcodes={exitcodes}")
 
 
 def _collect(manager: MultiProcessManager, count: int) -> List[Reply]:
@@ -90,6 +86,15 @@ def test_stop_ends_manager_and_workers(started: Started):
 
     manager.stop()
     manager.join(timeout=10)
+
+    assert not manager.is_alive()
+    assert [w.exitcode for w in workers] == [0] * WORKER_COUNT
+
+
+def test_shutdown_stops_running_manager_and_workers(started: Started):
+    manager, workers = started
+
+    manager.shutdown(timeout=10)
 
     assert not manager.is_alive()
     assert [w.exitcode for w in workers] == [0] * WORKER_COUNT
