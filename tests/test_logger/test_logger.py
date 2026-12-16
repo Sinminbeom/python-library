@@ -21,7 +21,7 @@ def log_dir(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def configure(monkeypatch) -> Iterator[Callable[[str], AppLogger]]:
-    # set_config·싱글턴 리셋으로 바뀐 클래스 속성을 테스트 뒤 되돌려, 이후 instance() 호출이 테스트 conf를 다시 읽지 않게 한다
+    # set_config로 바뀐 클래스 속성을 되돌리고 테스트 뒤 싱글턴을 비워, 이후 instance() 호출이 테스트 conf로 만든 인스턴스를 받지 않게 한다
     monkeypatch.setattr(AppLogger, "CONFIG_PATH", AppLogger.CONFIG_PATH)
     monkeypatch.setattr(AppLogger, "NAME", AppLogger.NAME)
     # fileConfig가 바꾼 로거의 level·propagate·disabled를 되돌리고 conf가 붙인 핸들러를 뗀다.
@@ -36,7 +36,7 @@ def configure(monkeypatch) -> Iterator[Callable[[str], AppLogger]]:
     installed: list[tuple[logging.Logger, logging.Handler]] = []
 
     def _configure(conf_name: str) -> AppLogger:
-        monkeypatch.setattr(AppLogger, "_Singleton__instance", None, raising=False)
+        AppLogger.reset()
         AppLogger.set_config(str(CONF_DIR / conf_name), LOGGER_NAME)
         before = {(lg, h) for lg in (root, target) for h in lg.handlers}
         try:
@@ -52,13 +52,16 @@ def configure(monkeypatch) -> Iterator[Callable[[str], AppLogger]]:
 
     yield _configure
 
-    for lg, handler in installed:
-        lg.removeHandler(handler)
-        handler.close()
-    for lg, (level, propagate, disabled) in states.items():
-        lg.setLevel(level)
-        lg.propagate = propagate
-        lg.disabled = disabled
+    try:
+        for lg, handler in installed:
+            lg.removeHandler(handler)
+            handler.close()
+        for lg, (level, propagate, disabled) in states.items():
+            lg.setLevel(level)
+            lg.propagate = propagate
+            lg.disabled = disabled
+    finally:
+        AppLogger.reset()
 
 
 def test_logger(configure, log_dir):

@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from python_library.storage.s3.s3_storage_factory import S3StorageFactory
@@ -65,6 +67,10 @@ def test_get_file_list(storage, s3_location):
     ]
 
 
+def test_get_file_list_empty_prefix(storage, s3_location):
+    assert storage.get_file_list(s3_location.path("empty-prefix/")) == []
+
+
 def test_read(storage, s3_location):
     storage.write(s3_location.path("meta.json"), '{"name": "테스트"}'.encode())
 
@@ -87,3 +93,19 @@ def test_is_exists(storage, s3_location):
     assert storage.is_exists(s3_location.path("dir/meta.json"))
     assert storage.is_exists(s3_location.path("dir/"))
     assert not storage.is_exists(s3_location.path("missing.json"))
+
+
+def test_is_exists_ignores_same_name_prefix(storage, s3_location):
+    storage.write(s3_location.path("data/report.csv.bak"), b"bak")
+
+    assert not storage.is_exists(s3_location.path("data/report.csv"))
+    assert storage.is_exists(s3_location.path("data/"))
+
+
+def test_is_exists_bucket_root(storage, s3_location):
+    missing_bucket = f"python-library-missing-{uuid.uuid4().hex}"
+
+    assert storage.is_exists(f"/{s3_location.bucket}")
+    assert storage.is_exists(f"/{s3_location.bucket}/")
+    assert not storage.is_exists(f"/{missing_bucket}/")
+    assert not storage.is_exists(f"/{missing_bucket}/a.txt")

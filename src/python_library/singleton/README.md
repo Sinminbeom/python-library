@@ -8,6 +8,7 @@ Singleton 패턴을 제공하는 패키지.
 ```
 Singleton
   instance(*args, **kwargs) -> Self
+  reset() -> None   # 테스트 전용
 ```
 
 ---
@@ -32,7 +33,8 @@ assert config1 is config2  # True — 동일 인스턴스
 
 ## 설계 의도
 
-클래스 변수 `__instance`를 각 서브클래스별로 독립적으로 유지한다.
+`instance()`가 만든 인스턴스는 호출한 클래스의 클래스 변수 `__instance`에 저장된다.
+다만 이 변수는 상속되므로, 자기 인스턴스를 아직 만들지 않은 하위 클래스는 상위 클래스의 값을 읽는다.
 최초 `instance()` 호출 시 인스턴스를 생성하고 이후에는 동일 인스턴스를 반환한다.
 
 ```python
@@ -57,9 +59,13 @@ class Singleton:
 
 ## 주의: 테스트에서 리셋
 
-테스트 간 Singleton 상태를 초기화하려면 `__instance`를 직접 `None`으로 설정한다.
+테스트 간 Singleton 상태를 초기화하려면 `reset()`을 호출한다.
+호출한 클래스의 인스턴스를 비우며, 다음 `instance()` 호출이 새 인스턴스를 만든다.
+인스턴스는 상속되는 클래스 속성에 저장되므로, 자기 인스턴스를 아직 만들지 않은 하위 클래스도 상위 클래스의 `reset()` 영향을 받는다.
 
 ```python
-AppLogger._Singleton__instance = None
+AppLogger.reset()
 AppLogger.set_config("./tests/logging_json.conf", "python-library")
 ```
+
+`_Singleton__instance` 같은 private 속성에 직접 대입하지 않는다.
