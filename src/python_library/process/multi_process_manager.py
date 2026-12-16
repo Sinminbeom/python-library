@@ -56,11 +56,22 @@ class MultiProcessManager(abThread, Generic[T]):
 
     ##########################################################################
 
+    def start(self) -> None:
+        """하위 프로세스를 호출한 스레드에서 시작한 뒤 매니저 스레드를 시작한다.
+
+        하위 프로세스 시작이 실패하면 그 예외가 호출한 쪽으로 던져지고 매니저 스레드는 시작하지 않는다.
+        """
+        # Thread.start()의 중복 시작 검사보다 하위 프로세스 시작이 먼저 오므로 여기서 먼저 막는다
+        if self.ident is not None:
+            raise RuntimeError("threads can only be started once")
+
+        for process in self._process_list:
+            process.start()
+
+        super().start()
+
     def run(self) -> None:
         try:
-            for process in self._process_list:
-                process.start()
-
             self.action()
 
             for process in self._process_list:

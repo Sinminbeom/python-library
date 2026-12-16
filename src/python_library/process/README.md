@@ -88,7 +88,7 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 
 - 매니저를 만들고 프로세스를 시작하는 코드는 모두 `if __name__ == "__main__":` 아래에 둔다. `MultiProcessManager()`를 만드는 것만으로도 `multiprocessing.Manager()`가 서버 프로세스를 띄우기 때문에, 시작 호출만 보호해서는 안 된다. 자식 프로세스가 실행 파일을 다시 import할 때 프로세스를 또 띄우지 않게 하기 위해서다.
 - REPL이나 Jupyter에서 정의한 프로세스 클래스는 자식이 찾지 못한다. 이런 환경에서는 프로세스 클래스를 별도 모듈에 정의하고 import해서 쓴다.
-- `abProcess` 하위 클래스는 모듈 최상단에 정의하고, pickle할 수 없는 값(`threading.Lock` 같은 threading 동기화 객체, 람다, 열린 연결 등)을 속성으로 들고 시작하지 않는다. 자식 프로세스로 넘길 때 객체를 pickle하기 때문이다. 이런 값은 `action()` 안에서 만든다. `multiprocessing.Lock`, `Event`, `Queue`처럼 프로세스 사이에 공유하는 동기화 객체는 pickle되므로 속성으로 들고 시작해도 된다.
+- `abProcess` 하위 클래스는 모듈 최상단에 정의하고, pickle할 수 없는 값(`threading.Lock` 같은 threading 동기화 객체, 람다, 열린 연결 등)을 속성으로 들고 시작하지 않는다. 자식 프로세스로 넘길 때 객체를 pickle하기 때문이다. pickle하지 못하면 `manager.start()`가 예외를 던진다([시작](#시작-start)). 이런 값은 `action()` 안에서 만든다. `multiprocessing.Lock`, `Event`, `Queue`처럼 프로세스 사이에 공유하는 동기화 객체는 pickle되므로 속성으로 들고 시작해도 된다.
 - `if __name__ == "__main__":` 안에서 정한 실행 중 상태는 자식에 이어지지 않는다. `AppLogger.set_config()`, `AppConfig.set_config()` 같은 클래스 수준 설정과 싱글턴 인스턴스가 여기에 해당하므로, 자식에서 쓰려면 `action()` 안에서 다시 설정한다.
 - 보호 밖 모듈 최상단의 코드는 사정이 다르다. forkserver는 실행 파일을 미리 한 번 import해 두고 그 상태에서 자식을 만들기 때문에, 최상단 코드는 forkserver에서 한 번 더 실행되고 그 결과가 자식에 이어진다. 하지만 연결 같은 부수 효과도 한 번 더 생기므로 여기에 기대지 말고, 자식이 쓸 상태는 `action()` 안에서 만든다.
 
@@ -147,6 +147,12 @@ Python 3.14부터 macOS를 제외한 POSIX(Linux 등)의 multiprocessing 기본 
 
 `manager.stop()`은 관리 중인 모든 하위 프로세스에 `stop()`을 전파한다.
 큐에서 기다리는 프로세스는 `pop`의 `timeout`이 지난 뒤 `is_stop()`을 확인하고 종료하므로, 루프는 반드시 `while not self.is_stop()`으로 작성한다.
+
+### 시작 (start)
+
+`manager.start()`는 호출한 스레드에서 하위 프로세스를 `append()`한 순서대로 시작한 뒤 매니저 스레드를 시작한다.
+하위 프로세스 시작이 실패하면(예: forkserver·spawn에서 pickle할 수 없는 속성) 그 예외가 `manager.start()`를 부른 쪽으로 던져지고 매니저 스레드는 시작하지 않는다. 이 예외는 매니저의 `on_exception()`을 거치지 않는다.
+앞서 시작한 하위 프로세스는 정리하지 않는다. 시작 실패는 코드를 고쳐야 하는 오류이므로 원인을 고친 뒤 다시 실행한다.
 
 ### 종료 (shutdown)
 
