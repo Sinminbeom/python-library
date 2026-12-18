@@ -1,9 +1,9 @@
 # messaging
 
 여러 프로세스와 서버가 메시지로 통신하기 위한 코어 패키지.
-지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현이 들어 있다. Redis Streams 구현과 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
+지금은 메시지 형식(봉투, 코덱), 전송 계약(`ITransport`), 테스트용 메모리 구현, Redis Streams 구현이 들어 있다. 런타임(핸들러 디스패치, 요청·응답)은 이후에 추가한다.
 
-선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic이 함께 설치된다).
+선택 설치 항목이다. 쓰려면 `python-library[messaging]`으로 설치한다(pydantic과 redis-py가 함께 설치된다).
 
 ## 클래스 구조
 
@@ -21,9 +21,11 @@ transport/
   ITransport (ABC)                # send · receive · ack · touch · release · reject
   └── StreamTransport             # 전송 계약의 규칙(DLQ, attempt, 재시작 복구 커서)을 지키고 브로커 명령은 IStreamClient에 맡긴다
   ITransportInfoFactory (ABC)     # 백엔드 하나의 부품 묶음을 만든다 (Abstract Factory)
-  └── InMemoryTransportInfoFactory
+  ├── InMemoryTransportInfoFactory
+  └── RedisStreamTransportInfoFactory
   IStreamClient (ABC)             # 브로커 명령만 담는다
-  └── InMemoryStreamClient        # 테스트용 메모리 버스. 여러 전송이 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  ├── InMemoryStreamClient        # 테스트용 메모리 버스. 여러 전송이 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  └── RedisStreamClient           # redis-py 어댑터. 여러 전송이 하나를 함께 쓴다. 소유자·전달 횟수를 확인하고 바꾸는 동작은 Lua 스크립트 하나로 실행한다
   StreamEntry (frozen dataclass)  # IStreamClient가 가져온 항목 한 건
   Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
 ```
@@ -81,7 +83,7 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 
 ## 전송 계약
 
-모든 백엔드(`StreamTransport`와 그 백엔드의 `IStreamClient`)는 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(하네스는 가짜 시계를 쓴다) `test_in_memory_transport.py`에서만 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
+모든 백엔드(`StreamTransport`와 그 백엔드의 `IStreamClient`)는 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(메모리 하네스는 가짜 시계를 쓴다) 구현별 테스트(`test_in_memory_transport.py`, `test_redis_stream_transport.py`)에서 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
 
 계약은 Redis Streams, Kafka Share Group처럼 메시지 단위로 ack하는 브로커라면 지킬 수 있는 만큼만 보장한다. 브로커를 바꿔도 이 계약에 기대는 코드는 그대로 동작해야 하기 때문이다. 구현이 더 강하게 보장하는 동작은 아래 "구현별 보장"에 적고 구현별 테스트에서 확인한다. 런타임과 핸들러는 그 동작에 기대지 않는다.
 
@@ -93,8 +95,8 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 - 같은 그룹 안에서는 메시지 하나를 소비자 하나만 받는다. 그룹이 다르면 각 그룹이 모두 받는다.
 - 그룹이 주소를 처음 읽으면, 그룹이 생기기 전에 보낸 메시지까지 주소에 남아 있는 메시지를 처음부터 받는다(Redis의 `XGROUP CREATE ... 0`). 서비스가 처음 뜨기 전에 쌓인 명령을 잃지 않기 위해서다. 새로 구독한 서비스가 이벤트를 어디까지 거슬러 받는지는 주소의 보관 정책이 정한다.
 - 그룹을 `None`으로 읽으면 그 주소를 혼자 읽는 소비자로 본다(inbox, inst 주소).
-- 처리하던 프로세스가 죽거나 재시작해 ack하지 못한 메시지는 늦어도 `claim_idle` 뒤 같은 그룹의 소비자가 받는다(아래 넘겨받기). 재시작한 소비자가 곧바로 돌려받는 것은 계약이 아니다.
-- 받은 뒤 `claim_idle` 넘게 ack하지 않은 메시지는 같은 그룹의 소비자가 넘겨받는다. 받았던 소비자 자신도 다시 가져가므로, 인스턴스가 하나뿐이어도 처리하다 멈춘 메시지가 남지 않는다. 기다리는 중에 넘겨받을 수 있는 메시지가 생기면 `timeout`을 다 채우지 않고 돌려준다. Redis 구현은 블로킹 읽기가 새 항목에만 깨어나므로, 기다리는 동안에도 넘겨받을 메시지를 주기적으로 확인해야 한다.
+- 처리하던 프로세스가 죽거나 재시작해 ack하지 못한 메시지는 `claim_idle`이 지나면 같은 그룹의 소비자가 받는다(아래 넘겨받기). 넘겨받을 메시지를 주기적으로 찾는 구현(Redis)은 그 주기만큼 늦을 수 있다. 재시작한 소비자가 곧바로 돌려받는 것은 계약이 아니다.
+- 받은 뒤 `claim_idle` 넘게 ack하지 않은 메시지는 같은 그룹의 소비자가 넘겨받는다. 받았던 소비자 자신도 다시 가져가므로, 인스턴스가 하나뿐이어도 처리하다 멈춘 메시지가 남지 않는다. 기다리는 중에 넘겨받을 수 있는 메시지가 생기면 `timeout`을 다 채우지 않고 돌려준다. Redis 구현은 블로킹 읽기가 새 항목에만 깨어나므로, 기다리는 동안에는 넘겨받을 메시지(release한 메시지 포함)를 주기적으로 확인하고 그 주기만큼 늦게 돌려줄 수 있다.
 - `claim_idle`보다 오래 걸리는 처리는 중간에 `touch()`를 부른다. 넘겨받는 시점이 지금부터 `claim_idle` 뒤로 미뤄지고 `attempt`는 오르지 않는다. 이미 ack나 release를 했거나 다른 소비자에게 넘어간 메시지면 `False`를 돌려주므로, 그때는 처리를 멈춘다.
 - 같은 그룹으로 다시 전달될 때마다(release, 넘겨받기, 재시작 복구) `envelope.attempt`가 1씩 오른다. Redis Streams의 전달 횟수(delivery count)에 해당한다.
 - 같은 그룹에 `max_deliveries`번 넘게 전달하게 되는 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 처리하던 프로세스를 죽이는 메시지는 핸들러가 막을 수 없어서, 재시작할 때마다 다시 전달되는 것을 전송이 막는다. `release()`로 다시 시도한 횟수도 여기에 들어간다. DLQ 주소를 읽을 때는 이 한도를 적용하지 않는다. DLQ에서 몇 번 다시 시도할지는 운영자가 정한다.
@@ -110,10 +112,61 @@ DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는
 
 계약보다 강한 보장이다. 해당 구현을 쓸 때만 성립하므로 런타임과 핸들러는 기대지 않는다.
 
-| 보장 | InMemory | 확인하는 테스트 |
-|---|---|---|
-| 재시작 즉시 복구: 같은 소비자 이름으로 다시 만든 전송 객체가 주소와 그룹을 처음 읽을 때, 받아 두고 ack하지 못한 메시지를 `claim_idle`을 기다리지 않고 모두 돌려줄 때까지 그것부터 `max_count`씩 돌려준다 | 예 | `test_in_memory_transport.py` |
-| DLQ에 한 번만: 같은 전달을 두 번 reject하거나, 넘겨받기·release 뒤에 reject해도 DLQ에 사본이 더 생기지 않는다 | 예 | `test_in_memory_transport.py` |
+| 보장 | InMemory | Redis Streams | 확인하는 테스트 |
+|---|---|---|---|
+| 재시작 즉시 복구: 같은 소비자 이름으로 다시 만든 전송 객체가 주소와 그룹을 처음 읽을 때, 받아 두고 ack하지 못한 메시지를 `claim_idle`을 기다리지 않고 모두 돌려줄 때까지 그것부터 `max_count`씩 돌려준다 | 예 | 예 | `test_in_memory_transport.py`, `test_redis_stream_transport.py` |
+| DLQ에 한 번만: 같은 전달을 두 번 reject하거나, 넘겨받기·release 뒤에 reject해도 DLQ에 사본이 더 생기지 않는다 | 예 | 예 | `test_in_memory_transport.py`, `test_redis_stream_transport.py` |
+
+---
+
+## Redis Streams 전송
+
+Redis 6.2·Valkey 7.2 이상에서 동작한다. 단일 서버만 지원하고 클러스터와 Sentinel은 아직 지원하지 않는다.
+메모리 버스로 만든 코드에서 부품 팩토리만 바꾸면 Redis에서 동작한다.
+
+```python
+from python_library.messaging.transport import (
+    RedisStreamClient,
+    RedisStreamTransportInfoFactory,
+    TransportFactory,
+)
+
+client = RedisStreamClient.from_url("redis://localhost:6379/0", key_prefix="myapp:")
+factory = TransportFactory(RedisStreamTransportInfoFactory(client))
+worker = factory.create_transport("normalizer/host-b/0")
+...
+client.close()
+```
+
+`RedisStreamClient(redis)`로 직접 만든 redis-py 클라이언트를 넘겨도 된다. 이때 클라이언트는 `decode_responses=True`, `protocol=2`로 만들어야 한다(redis-py 8은 `protocol`을 주지 않으면 RESP3로 붙는다). 블로킹 읽기가 최대 `RedisStreamClient.CLAIM_CHECK_INTERVAL`(1초)까지 기다리고 네트워크 왕복이 더해지므로 `socket_timeout`을 두면 그 두 배 이상이어야 한다. 조건을 어기면 `ValueError`를 던진다. redis-py 8의 `legacy_responses`를 끄면 응답 형태가 바뀌므로 이것도 거부한다. `from_url`은 URL 쿼리와 인자에 무엇이 있든 `decode_responses`와 `protocol`을 알아서 맞추고 `legacy_responses`는 무시한다. `close()`는 `from_url`로 만든 클라이언트만 닫으므로, 직접 넘긴 클라이언트는 만든 쪽이 닫는다.
+
+| 계약 | Redis에서 하는 일 |
+|---|---|
+| 주소 | `key_prefix` + 주소 이름을 스트림 키로 쓴다 |
+| 그룹 | 소비자 그룹. 처음 읽을 때 `XGROUP CREATE ... 0 MKSTREAM`으로 만든다. 그룹 없이 읽으면(`None`) `__ungrouped__` 그룹을 쓴다 |
+| 새 메시지 | `XREADGROUP ... >`. 기다릴 때는 `BLOCK`으로 읽되, 새 항목에만 깨어나므로 `min(claim_idle, 1초)`마다 넘겨받을 메시지를 확인한다 |
+| 재시작 복구 | 전송 객체가 주소·그룹을 처음 읽을 때 `XREADGROUP ... 0`으로 이 소비자의 PEL을 다시 읽는다 |
+| 넘겨받기 | 두 가지로 나눠 찾아 `XCLAIM ... RETRYCOUNT`로 넘겨받는다. release한 항목은 receive마다 `__released__` 소비자의 PEL만 `XPENDING`으로 조회해 곧바로 넘겨받는다. `claim_idle`이 지난 항목은 PEL 전체를 `CLAIM_SCAN_COUNT`(100)건씩 훑어 찾는데, 이 훑기는 클라이언트 하나에서 주소·그룹마다 `min(claim_idle, 1초)`에 한 번만 시작한다. 그래서 PEL이 커도 receive를 자주 부르는 비용이 늘지 않는 대신, 넘겨받기가 `claim_idle`보다 최대 한 주기 늦을 수 있다. 훑기는 넘겨받을 항목을 찾을 때까지 이어 가고, 찾은 곳에서 멈추면 다음 receive가 곧바로 그 뒤부터 이어 훑는다. 새 항목은 그다음에 읽는다. `XAUTOCLAIM`은 6.2에서 한 번에 훑는 양에 한도가 없고 지워진 항목을 PEL에 남기므로 쓰지 않는다. 지워진 항목은 `XRANGE`로 확인해 ack한다 |
+| `attempt` | 전달 횟수(`XPENDING`의 delivery count) |
+| `touch()` | `XCLAIM ... JUSTID`. 소유자는 바꾸지 않는다. 처리 중에 항목이 지워졌으면 `False`를 돌려준다 |
+| `release()` | `XCLAIM ... TIME 0 JUSTID`로 `__released__` 소비자에게 넘겨 곧바로 넘겨받을 수 있게 한다. 다음 receive가 받고, 이미 기다리고 있는 receive는 다음 확인 때(최대 `min(claim_idle, 1초)` 뒤) 받는다. 다시 발행하지 않으므로 다른 그룹에는 영향이 없다 |
+| `reject()`, DLQ 이동 | DLQ 스트림에 `XADD`하고 원본은 `XACK`. 두 명령을 스크립트 하나로 실행하므로 DLQ에 한 번만 들어간다 |
+
+- `touch()`, `release()`, `reject()`는 전달 횟수가 받은 때와 같고 release하지 않았을 때만 반영한다. 확인과 변경은 스크립트 하나로 실행하므로 그 사이에 다른 소비자가 넘겨받지 못한다.
+- 블로킹 읽기 중에 스트림이나 그룹이 지워지면(7.0은 `UNBLOCKED`, 그 밖에는 `NOGROUP`으로 알린다) 그룹을 다시 만들고 계속 읽는다.
+- 스트림은 남고 그룹만 지워지면(`XGROUP DESTROY`) 다음에 읽을 때 새 그룹으로 보고 스트림에 남은 항목을 처음부터 다시 받는다. ack한 항목도 지우지 않으므로 이미 처리한 메시지가 다시 오며, 받는 쪽은 봉투의 `id`로 중복을 거른다. 그룹을 지우기 전에 받은 전달은 전달 횟수만 맞으면 다시 전달된 같은 메시지로 보므로, 그 전달로 `touch()`, `release()`, `reject()`를 하면 지금 그 메시지를 처리하는 다른 소비자의 전달에 반영될 수 있다. 그룹을 지울 때는 소비자를 먼저 멈춘다.
+- `XINFO CONSUMERS`에 `__released__` 소비자가 보이는 것은 정상이다.
+- ack한 항목도 스트림에서 지우지 않는다. 스트림 길이 관리는 아직 하지 않는다.
+- 6.2 이후 명령만 쓰고 8.x 기능(`XTRIM ... ACKED`, `XREADGROUP ... CLAIM`)은 쓰지 않는다.
+
+### 테스트
+
+`REDIS_URL`을 주면 계약 테스트 전체와 Redis 구현별 테스트(넘겨받을 메시지로 깨어나기, kill -9 뒤 복구, 처리 중 지워진 항목, 긴 PEL 뒤의 넘겨받기, PEL 다시 훑지 않기, 블로킹 중 스트림 삭제, 재시작 즉시 복구, DLQ에 한 번만)가 Redis에서도 돈다. 없으면 skip한다. 테스트마다 `python-library-test:<uuid>:`로 시작하는 키만 쓰고 끝나면 지운다.
+
+```bash
+$ docker run -d --rm -p 6379:6379 redis:6.2-alpine
+$ REDIS_URL=redis://localhost:6379/0 uv run pytest tests/test_messaging
+```
 
 ---
 
@@ -141,5 +194,7 @@ DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는
    - `pass_claim_idle`: `claim_idle`이 지난 상태로 만든다.
    - `send_raw`, `read_raw`: 코덱을 거치지 않고 필드를 그대로 쓰고 읽는다. 깨진 메시지와 모르는 필드를 확인할 때 쓴다.
    - `close`: 테스트가 끝나면 남은 데이터를 지운다. 모든 테스트가 같은 주소를 쓰므로 외부 브로커를 쓰는 구현은 반드시 비운다.
+
+   외부 브로커는 가짜 시계를 쓸 수 없으므로 Redis 하네스처럼 짧은 `claim_idle`(300ms)을 기본값으로 두고 `pass_claim_idle`에서 실제로 기다린다.
 
    이렇게 하면 계약 테스트 전체가 새 구현에 대해서도 돈다.

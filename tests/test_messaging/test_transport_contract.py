@@ -313,6 +313,18 @@ def test_release_redelivers_with_next_attempt(harness, make_message):
     assert harness.make("greeter/host-b/0").receive(ADDRESS, GROUP, 10, NO_WAIT) == []
 
 
+# claim_idle을 아주 길게 두어 넘겨받기를 사실상 끈 소비자도 release한 메시지는 곧바로 다시 받는다.
+def test_release_redelivers_even_with_huge_claim_idle(harness, make_message):
+    transport = harness.make("greeter/host-a/0", claim_idle=timedelta.max)
+    message = make_message()
+    transport.send(ADDRESS, message)
+    [delivery] = transport.receive(ADDRESS, GROUP, 10, NO_WAIT)
+
+    transport.release(delivery)
+
+    assert _ids(transport.receive(ADDRESS, GROUP, 10, NO_WAIT)) == [message.envelope.id]
+
+
 def test_release_does_not_redeliver_to_other_groups(harness, make_message):
     address = Address.event("normalization")
     extractor = harness.make("extractor/host-a/0")
