@@ -1,64 +1,24 @@
-from __future__ import annotations
-
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Any, Optional, TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from python_library.state.state_component import StateComponent
-    from python_library.state.state_manager import StateManager
-    from python_library.state.state_map import StateMap
+from python_library.state.transition import Transition
 
 
-class abState(ABC):
-    def __init__(self, state_map: StateMap, state_id: Enum) -> None:
-        self.state_map: StateMap = state_map
-        self.state_id: Enum = state_id
-        self._is_run_proc_once: bool = False
-        self.owner: Any = None
-        self.state_param_dto: Optional[Any] = None
+class abState[OwnerT, IdT: Enum](ABC):
+    """상태 하나의 동작. ``StateMachine``이 owner를 인자로 넘겨 훅을 부른다.
 
-    def get_state_manager(self) -> Optional[StateManager]:
-        if self.state_map is None:
-            return None
-        return self.state_map.get_state_manager()
+    다음 상태로 가려면 훅에서 ``Transition``을 반환한다. 반환한 전환은 다음 ``tick()``에 적용된다.
+    상태 객체는 machine마다 factory로 새로 만들어지므로, 진입할 때마다 쓰는 데이터(점수·타이머 등)를 필드에 둬도 된다.
+    """
 
-    def get_state_component(self) -> Optional[StateComponent]:
-        mgr = self.get_state_manager()
-        if mgr is None:
-            return None
-        return mgr.get_parent_state_component()
+    def on_enter(self, owner: OwnerT, dto: object) -> Transition[IdT] | None:
+        """이 상태로 들어올 때 한 번 불린다. 같은 tick에 이어서 ``on_proc_every_frame``이 불린다."""
+        return None
 
-    def get_owner(self) -> Any:
-        component = self.get_state_component()
-        if component is None:
-            return None
-        return component.get_owner()
-
-    def _set_owner(self) -> None:
-        self.owner = self.get_owner()
-
-    def base_on_enter(self, state_param_dto: Optional[Any] = None) -> None:
-        self._is_run_proc_once = False
-        self.state_param_dto = state_param_dto
-        self._set_owner()
-        self.on_enter()
-
-    def base_on_proc_every_frame(self) -> None:
-        if not self._is_run_proc_once:
-            self.on_proc_once()
-            self._is_run_proc_once = True
-
-        self.on_proc_every_frame()
+    def on_leave(self, owner: OwnerT) -> None:
+        """이 상태에서 나갈 때 한 번 불린다. 목적지는 이미 정해져 있으므로 여기서는 전환을 요청할 수 없다."""
+        return None
 
     @abstractmethod
-    def on_enter(self) -> None: ...
-
-    @abstractmethod
-    def on_leave(self) -> None: ...
-
-    @abstractmethod
-    def on_proc_once(self) -> None: ...
-
-    @abstractmethod
-    def on_proc_every_frame(self) -> None: ...
+    def on_proc_every_frame(self, owner: OwnerT) -> Transition[IdT] | None:
+        """이 상태인 동안 ``tick()``마다 불린다."""
