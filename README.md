@@ -19,7 +19,7 @@ src/python_library/
 ├── job_queue/      # Job 큐 추상화
 ├── process/        # 멀티프로세스 기반 병렬 처리
 ├── thread/         # 멀티스레드 기반 병렬 처리
-├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약) · 선택 설치 messaging
+├── messaging/      # 서버 간 메시지 통신 코어 (봉투, 코덱, 전송 계약, Redis Streams 전송) · 선택 설치 messaging
 ├── category/       # 계층적 컴포넌트 조직 (Composite 패턴)
 ├── configure/      # conf 기반 설정 관리 (Singleton)
 ├── delegate/       # 타입 안전한 콜백 패턴 (Action, Func)
@@ -66,7 +66,7 @@ IDB (interface)
 | 새 저장소 (GCS 등) | `IStorage`, `IStorageClient`, `IStorageFactory`, `IStorageInfoFactory` | `storage/gcs/` |
 | 새 암호화 알고리즘 | `IPasswordCrypto`, `IPasswordCryptoHasher`, `IPasswordCryptoFactory`, `IPasswordCryptoInfoFactory` | `security/password/bcrypt/` |
 | 새 Job | `IJob` (`execute()` 구현) | `job/` |
-| 새 메시지 브로커 (Redis Streams, Kafka 등) | `IStreamClient`, `ITransportInfoFactory` (전송 계약 테스트 통과) | `messaging/transport/redis/` |
+| 새 메시지 브로커 (Kafka 등) | `IStreamClient`, `ITransportInfoFactory` (전송 계약 테스트 통과) | `messaging/transport/kafka/` |
 
 ---
 
@@ -153,6 +153,7 @@ $ uv run pytest tests/test_logger/
 |------|-----------|------|
 | `tests/test_boto3`, `tests/test_storage` | `PYTHON_LIBRARY_TEST_S3_BUCKET` | 기본 AWS 자격 증명을 쓴다. 버킷 안 `python-library-test/<uuid>/` 아래에 쓰고 테스트가 끝나면 지운다. VersionId 없이 지우므로 버전 관리를 쓰지 않는 버킷을 지정한다 |
 | `tests/test_db` | `PYTHON_LIBRARY_TEST_PG_URL`, `PYTHON_LIBRARY_TEST_PG_USER`, `PYTHON_LIBRARY_TEST_PG_PASSWORD` | `postgres` extra(psycopg)가 필요하다. 임시 테이블만 쓰고 기존 테이블은 건드리지 않는다. 연결이 안 될 때 오래 기다리지 않도록 URL에 `connect_timeout`을 둔다 (예: `postgresql://host:5432/db?sslmode=require&connect_timeout=3`) |
+| `tests/test_messaging` (Redis 항목) | `REDIS_URL` | `messaging` extra(redis-py)가 필요하다. 테스트마다 `python-library-test:<uuid>:`로 시작하는 키만 쓰고 끝나면 지운다. Redis 6.2·Valkey 7.2 이상 (예: `docker run -d -p 6379:6379 redis:6.2-alpine` 뒤 `REDIS_URL=redis://localhost:6379/0`) |
 
 ---
 
