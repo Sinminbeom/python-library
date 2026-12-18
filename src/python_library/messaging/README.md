@@ -17,10 +17,18 @@ protocol/
   StreamCodec                     # 메시지 ↔ 이름 있는 문자열 필드
 
 transport/
+  TransportFactory                # 부품 팩토리로 전송을 조립한다. 런타임은 이것과 ITransport만 받는다
   ITransport (ABC)                # send · receive · ack · touch · release · reject
-  └── InMemoryTransport           # 테스트용. 여러 전송이 InMemoryBroker 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  └── StreamTransport             # 전송 계약의 규칙(DLQ, attempt, 재시작 복구 커서)을 지키고 브로커 명령은 IStreamClient에 맡긴다
+  ITransportInfoFactory (ABC)     # 백엔드 하나의 부품 묶음을 만든다 (Abstract Factory)
+  └── InMemoryTransportInfoFactory
+  IStreamClient (ABC)             # 브로커 명령만 담는다
+  └── InMemoryStreamClient        # 테스트용 메모리 버스. 여러 전송이 하나를 함께 쓴다(ack한 항목도 지우지 않음)
+  StreamEntry (frozen dataclass)  # IStreamClient가 가져온 항목 한 건
   Delivery (frozen dataclass)     # 받은 메시지 한 건 (봉투, 받은 필드 그대로(읽기 전용), ack 정보). pickle할 수 있다
 ```
+
+백엔드는 `transport/<백엔드>/` 아래에 `IStreamClient` 구현과 `ITransportInfoFactory` 구현 한 쌍으로 둔다. 백엔드를 바꿀 때는 진입점에서 부품 팩토리만 바꾸고, 계약 규칙은 `StreamTransport`를 그대로 쓴다.
 
 ---
 
@@ -45,16 +53,16 @@ from datetime import timedelta
 from pydantic import BaseModel
 
 from python_library.messaging.protocol import Address, E_MESSAGE_KIND, Envelope, Message
-from python_library.messaging.transport import InMemoryBroker, InMemoryTransport
+from python_library.messaging.transport import InMemoryTransportInfoFactory, TransportFactory
 
 
 class NormalizeFile(BaseModel):
     path: str
 
 
-broker = InMemoryBroker()
-client = InMemoryTransport(broker, consumer="client/host-a/0")
-worker = InMemoryTransport(broker, consumer="normalizer/host-b/0")
+factory = TransportFactory(InMemoryTransportInfoFactory())
+client = factory.create_transport("client/host-a/0")
+worker = factory.create_transport("normalizer/host-b/0")
 
 envelope = Envelope.new("normalization.file", 1, E_MESSAGE_KIND.COMMAND, "client/host-a/0")
 client.send(Address.command("normalizer"), Message(envelope=envelope, payload=NormalizeFile(path="raw/a.pcap")))
@@ -73,7 +81,7 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 
 ## 전송 계약
 
-모든 `ITransport` 구현은 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(하네스는 가짜 시계를 쓴다) `test_in_memory_transport.py`에서만 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
+모든 백엔드(`StreamTransport`와 그 백엔드의 `IStreamClient`)는 아래 동작을 지킨다. `tests/test_messaging/test_transport_contract.py`가 이것을 확인한다. 다만 기다리는 중에 넘겨받을 메시지가 생기면 깨어나는 동작은 실제 시간이 지나야 해서(하네스는 가짜 시계를 쓴다) `test_in_memory_transport.py`에서만 확인한다. 새 구현은 이 동작에 해당하는 테스트를 따로 만든다.
 
 계약은 Redis Streams, Kafka Share Group처럼 메시지 단위로 ack하는 브로커라면 지킬 수 있는 만큼만 보장한다. 브로커를 바꿔도 이 계약에 기대는 코드는 그대로 동작해야 하기 때문이다. 구현이 더 강하게 보장하는 동작은 아래 "구현별 보장"에 적고 구현별 테스트에서 확인한다. 런타임과 핸들러는 그 동작에 기대지 않는다.
 
@@ -93,7 +101,7 @@ for delivery in worker.receive(Address.command("normalizer"), "normalizer", max_
 - `release()`는 메시지를 같은 그룹에서 곧바로 다시 가져갈 수 있게 돌려놓는다. 다른 그룹에는 영향이 없다.
 - `reject()`는 받은 필드를 DLQ 주소(`Address.dlq_for(address, group)`)로 옮기고 원본은 ack한다. 이 버전이 모르는 필드도 남기고, `attempt`에 이 그룹으로 다시 전달된 횟수를 더하며, 다시 보낼 곳을 알 수 있게 `origin_address`와 `origin_group` 필드를 더한다. DLQ에는 최소 한 번 들어간다. DLQ에 쓰는 일과 원본 ack를 한 번에 할 수 없는 브로커가 있어서, 같은 전달을 다시 reject하면 DLQ에 사본이 더 남을 수 있다. DLQ를 읽는 쪽도 봉투의 `id`로 중복을 거른다. DLQ 주소에서 받은 메시지를 reject하면 다시 옮기지 않고 ack만 하므로, 원본과 원래 주소는 그 DLQ에 그대로 남는다.
 - `claim_idle`이 지나 다른 소비자가 넘겨받은 뒤나, 이미 `release()`한 뒤에는 그 전달로 `touch()`, `release()`를 불러도 아무 일도 일어나지 않는다. `reject()`도 원본의 처리를 바꾸지 않는다. release한 메시지는 같은 그룹에 다시 전달되고, 넘겨받은 소비자의 전달은 그대로 유효하다. 다만 DLQ에 사본이 남을 수 있다. 넘겨받은 소비자의 처리를 방해하지 않기 위해서다. `ack()`는 처리가 끝났다는 뜻이므로 그대로 반영한다.
-- 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryBroker.entries()`, Redis `XRANGE`).
+- 봉투를 읽을 수 없거나(지원하지 않는 `specversion`, `content_type` 포함) 페이로드가 없거나 JSON이 아닌 메시지는 돌려주지 않고 DLQ 주소로 옮긴다. 같은 배치의 다른 메시지는 그대로 받는다. DLQ 주소를 읽을 때는 다시 옮기지 않고 ack만 하므로, 원본은 그 DLQ 주소에 그대로 남는다. 이런 항목은 전송의 `receive()`로는 받을 수 없으므로 저장소를 직접 조회한다(`InMemoryStreamClient.entries()`, Redis `XRANGE`).
 - 전달 보장은 최소 한 번이다. 같은 메시지가 두 번 올 수 있으므로 받는 쪽은 봉투의 `id`로 중복을 거른다.
 
 DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는 1부터 다시 센다. 그리고 그 주소를 읽는 모든 그룹이 다시 받는다. 이벤트 주소라면 실패한 그룹뿐 아니라 이미 처리한 그룹도 받으므로, 받는 쪽의 중복 제거에 기대야 한다. 실패한 그룹에만 다시 보내는 기능은 아직 없다.
@@ -124,11 +132,11 @@ DLQ의 메시지를 `send(origin_address, ...)`로 다시 보내면 `attempt`는
 
 ---
 
-## 새 전송 추가 방법
+## 새 백엔드 추가 방법
 
-1. `transport/`에 `ITransport` 구현을 추가한다. 생성자에서 소비자 이름(인스턴스 ID), `claim_idle`, `max_deliveries`를 받는다.
-2. `tests/test_messaging/conftest.py`의 `harness` 픽스처 params에 새 구현의 준비 코드를 추가한다. 준비 코드는 `TransportHarness`를 채운다.
-   - `make`: 소비자 이름으로 전송을 만든다.
+1. `transport/<백엔드>/`에 `IStreamClient` 구현과, 그 클라이언트를 돌려주는 `ITransportInfoFactory` 구현을 추가한다. 클라이언트를 전송 객체 여러 개가 함께 쓸 수 있으면 부품 팩토리가 하나를 돌려주고, 아니면 부를 때마다 새로 만든다. 계약 규칙은 `StreamTransport`가 지키므로 클라이언트는 브로커 명령만 담는다.
+2. `tests/test_messaging/conftest.py`의 `harness` 픽스처 params에 새 백엔드의 준비 코드를 추가한다. 준비 코드는 `TransportHarness`를 채운다.
+   - `make`: 소비자 이름으로 전송을 만든다. 새 부품 팩토리를 넘긴 `TransportFactory`로 만든다.
    - `make`는 `claim_idle`과 `max_deliveries`를 선택 인자로 받는다. 이 값을 바꿔야 하는 계약 테스트가 쓴다.
    - `pass_claim_idle`: `claim_idle`이 지난 상태로 만든다.
    - `send_raw`, `read_raw`: 코덱을 거치지 않고 필드를 그대로 쓰고 읽는다. 깨진 메시지와 모르는 필드를 확인할 때 쓴다.
