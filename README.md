@@ -66,7 +66,7 @@ IDB (interface)
 | 새 저장소 (GCS 등) | `IStorage`, `IStorageClient`, `IStorageFactory`, `IStorageInfoFactory` | `storage/gcs/` |
 | 새 암호화 알고리즘 | `IPasswordCrypto`, `IPasswordCryptoHasher`, `IPasswordCryptoFactory`, `IPasswordCryptoInfoFactory` | `security/password/bcrypt/` |
 | 새 Job | `IJob` (`execute()` 구현) | `job/` |
-| 새 메시지 전송 (Redis Streams 등) | `ITransport` (전송 계약 테스트 통과) | `messaging/transport/` |
+| 새 메시지 브로커 (Redis Streams, Kafka 등) | `IStreamClient`, `ITransportInfoFactory` (전송 계약 테스트 통과) | `messaging/transport/redis/` |
 
 ---
 

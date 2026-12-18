@@ -104,6 +104,13 @@ def test_receive_returns_empty_list_after_timeout(harness):
     assert time.monotonic() - started >= SHORT_WAIT.total_seconds()
 
 
+@pytest.mark.parametrize("timeout", [timedelta(seconds=-1), timedelta.min])
+def test_receive_with_negative_timeout_returns_without_waiting(harness, timeout):
+    transport = harness.make("greeter/host-a/0")
+
+    assert transport.receive(ADDRESS, GROUP, 10, timeout) == []
+
+
 def test_receive_waits_for_timeout_when_only_unreadable_messages_arrive(harness):
     transport = harness.make("greeter/host-a/0")
     harness.send_raw(ADDRESS, UNREADABLE)

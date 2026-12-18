@@ -24,9 +24,10 @@ else:
 
     from python_library.messaging.protocol import E_MESSAGE_KIND, Envelope, Message
     from python_library.messaging.transport import (
-        InMemoryBroker,
-        InMemoryTransport,
+        InMemoryStreamClient,
+        InMemoryTransportInfoFactory,
         ITransport,
+        TransportFactory,
     )
 
     class Greeting(BaseModel):
@@ -59,7 +60,8 @@ else:
 
     def _in_memory_harness() -> TransportHarness:
         clock = FakeClock()
-        broker = InMemoryBroker(clock)
+        client = InMemoryStreamClient(clock)
+        info_factory = InMemoryTransportInfoFactory(client)
         default_claim_idle = timedelta(seconds=30)
         longest_claim_idle = default_claim_idle
 
@@ -70,7 +72,8 @@ else:
         ) -> ITransport:
             nonlocal longest_claim_idle
             longest_claim_idle = max(longest_claim_idle, claim_idle)
-            return InMemoryTransport(broker, consumer, claim_idle, max_deliveries)
+            factory = TransportFactory(info_factory, claim_idle, max_deliveries)
+            return factory.create_transport(consumer)
 
         def pass_claim_idle() -> None:
             clock.now += longest_claim_idle.total_seconds()
@@ -78,8 +81,8 @@ else:
         return TransportHarness(
             make=make,
             pass_claim_idle=pass_claim_idle,
-            send_raw=broker.append,
-            read_raw=broker.entries,
+            send_raw=client.append,
+            read_raw=client.entries,
             close=lambda: None,
         )
 
