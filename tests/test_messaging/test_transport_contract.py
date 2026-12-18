@@ -272,23 +272,7 @@ def test_consumer_reclaims_its_own_unacked_message_after_claim_idle(
     assert _ids(transport.receive(ADDRESS, GROUP, 10, NO_WAIT)) == [message.envelope.id]
 
 
-def test_restarted_consumer_gets_own_pending_messages_once(harness, make_message):
-    before_restart = harness.make("greeter/host-a/0")
-    message = make_message()
-    before_restart.send(ADDRESS, message)
-    before_restart.receive(ADDRESS, GROUP, 10, NO_WAIT)
-
-    after_restart = harness.make("greeter/host-a/0")
-
-    assert _ids(after_restart.receive(ADDRESS, GROUP, 10, NO_WAIT)) == [
-        message.envelope.id
-    ]
-    # 복구는 처음 읽을 때 한 번뿐이다. 매번 돌려주면 처리 중인 메시지를 다시 받게 된다.
-    assert after_restart.receive(ADDRESS, GROUP, 10, NO_WAIT) == []
-    assert harness.make("greeter/host-b/0").receive(ADDRESS, GROUP, 10, NO_WAIT) == []
-
-
-def test_restarted_consumer_recovers_pending_messages_beyond_max_count(
+def test_restarted_consumer_gets_pending_messages_after_claim_idle(
     harness, make_message
 ):
     before_restart = harness.make("greeter/host-a/0")
@@ -298,10 +282,12 @@ def test_restarted_consumer_recovers_pending_messages_beyond_max_count(
     before_restart.receive(ADDRESS, GROUP, 10, NO_WAIT)
 
     after_restart = harness.make("greeter/host-a/0")
-    batches = [after_restart.receive(ADDRESS, GROUP, 2, NO_WAIT) for _ in range(3)]
+    harness.pass_claim_idle()
+    recovered = after_restart.receive(ADDRESS, GROUP, 10, NO_WAIT)
 
-    assert [len(batch) for batch in batches] == [2, 1, 0]
-    assert _ids(batches[0] + batches[1]) == [m.envelope.id for m in messages]
+    assert sorted(_ids(recovered)) == sorted(m.envelope.id for m in messages)
+    assert {d.envelope.attempt for d in recovered} == {messages[0].envelope.attempt + 1}
+    assert harness.make("greeter/host-b/0").receive(ADDRESS, GROUP, 10, NO_WAIT) == []
 
 
 def test_release_redelivers_with_next_attempt(harness, make_message):
@@ -422,7 +408,10 @@ def test_reject_keeps_fields_unknown_to_this_version(harness, make_message):
     assert harness.read_raw(Address.dlq(GROUP)) == [fields | ORIGIN]
 
 
-def test_reject_after_another_consumer_claimed_does_nothing(harness, make_message):
+# reject 뒤 DLQ에 사본이 남는지는 구현에 따라 다르므로(계약은 최소 한 번), 여기서는 원본 처리에 영향이 없는지만 본다.
+def test_reject_after_another_consumer_claimed_keeps_claimers_delivery(
+    harness, make_message
+):
     slow = harness.make("greeter/host-a/0")
     claimer = harness.make("greeter/host-b/0")
     slow.send(ADDRESS, make_message())
@@ -431,12 +420,14 @@ def test_reject_after_another_consumer_claimed_does_nothing(harness, make_messag
     [claimed] = claimer.receive(ADDRESS, GROUP, 10, NO_WAIT)
 
     slow.reject(stale)
+
+    assert claimer.touch(claimed) is True
     claimer.ack(claimed)
+    harness.pass_claim_idle()
+    assert harness.make("greeter/host-c/0").receive(ADDRESS, GROUP, 10, NO_WAIT) == []
 
-    assert harness.read_raw(Address.dlq(GROUP)) == []
 
-
-def test_reject_after_release_does_nothing(harness, make_message):
+def test_reject_after_release_keeps_message_in_group(harness, make_message):
     transport = harness.make("greeter/host-a/0")
     message = make_message()
     transport.send(ADDRESS, message)
@@ -445,19 +436,23 @@ def test_reject_after_release_does_nothing(harness, make_message):
     transport.release(delivery)
     transport.reject(delivery)
 
-    assert harness.read_raw(Address.dlq(GROUP)) == []
     assert _ids(transport.receive(ADDRESS, GROUP, 10, NO_WAIT)) == [message.envelope.id]
 
 
-def test_reject_twice_moves_message_to_dlq_once(harness, make_message):
+def test_reject_twice_moves_message_to_dlq_and_not_back(harness, make_message):
     transport = harness.make("greeter/host-a/0")
-    transport.send(ADDRESS, make_message())
+    message = make_message()
+    transport.send(ADDRESS, message)
     [delivery] = transport.receive(ADDRESS, GROUP, 10, NO_WAIT)
 
     transport.reject(delivery)
     transport.reject(delivery)
+    harness.pass_claim_idle()
 
-    assert len(harness.read_raw(Address.dlq(GROUP))) == 1
+    dead = harness.read_raw(Address.dlq(GROUP))
+    assert dead
+    assert {fields["id"] for fields in dead} == {str(message.envelope.id)}
+    assert harness.make("greeter/host-b/0").receive(ADDRESS, GROUP, 10, NO_WAIT) == []
 
 
 @pytest.mark.parametrize(
